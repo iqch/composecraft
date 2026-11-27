@@ -1,3 +1,28 @@
+## R12.57 — CORE-R18 parallel rendering, background render server and portable settings
+
+Requires craft-compositor CORE-R18 or a compatible later revision. Update the existing Git dependencies together using the normal ComposeCraft build pipeline; this delta does not vendor the engine or change Cargo manifests.
+
+The application sets `PreparedGraph.render.workers` for ordinary Viewer, Writer preview/export, thumbnails and controller compute requests. Render > Render threads offers Auto (available logical CPUs, capped at 32) or a fixed limit. Thumbnail work uses at most two workers. All ROI execution uses CORE-R18's shared process pool rather than an application-level pool per node. An active disk render queue retains its captured thread budget until the next queue start. Diagnostics displays the engine revision and live scheduler statistics.
+
+The local, in-process render coordinators run normal Viewer and thumbnails off the GUI thread. One running job, one replaceable pending job and one completion slot per coordinator; stale completions are rejected. The GUI uploads completed textures. No new network listener or external server process is introduced. Writer preview keeps its shared executor and progressive dirty notifications; actual display reads are handled off the GUI thread. Preparing a Writer executor may still perform metadata/OFX work on the GUI thread. Ordinary Viewer receives a completed frame, not incremental bands. Some native OFX calls and already-started raster calculations cannot be interrupted immediately by CORE-R18; cancellation suppresses stale completion and dropping coordinators does not join them. Embedded float-raster FX previews use the existing runtime branch API and its default worker limit; PhotoCraft's external composition session continues to use its existing IPC contract. The engine's conservative serial paths remain unchanged.
+
+### Application settings
+
+`COMPOSECRAFT_HOME` must name an existing absolute application root directory. The sole application-preferences path is `%COMPOSECRAFT_HOME%/settings.json` (or `$COMPOSECRAFT_HOME/settings.json` on Unix). There is no fallback to the executable directory, current working directory, AppData, Documents or another per-user path. If the variable is absent, the directory is invalid or the file cannot be accessed, the GUI reports a settings error and may operate with in-memory defaults. The settings file is initialized automatically on first GUI launch; no default file is included in the delta, so existing settings are not overwritten. Example:
+
+```json
+{
+  "render_threads": 0,
+  "recent_projects": [],
+  "viewer_channels": "RGB",
+  "viewer_background_rgb": [0.0, 0.0, 0.0]
+}
+```
+
+`render_threads: 0` is Auto; 1–32 requests a fixed limit, clamped to available CPUs. Recent projects are limited to four. The old separate recent-project storage is no longer used; it is not automatically migrated or deleted. Project-specific graph, animation and layout state remains in project documents. Assets and node presets retain their existing independent resource paths; they are not application preferences. Writes preserve unrecognized keys, reject malformed JSON without overwriting it, and replace through a same-directory temporary file. Writes are serialized in-process, not across separate running instances. No live external-file reload is implemented; restart to read external edits.
+
+Static integration review only. CORE-R18 build and tests were reported successful by the user; this ComposeCraft delta itself still requires Windows build, tests and interactive validation.
+
 ## R12.56 — SDF Meta contour detail compilation fix
 
 Fixes E0308 in the SDF Meta inspector by clamping the dereferenced `u16` value rather than its mutable reference. The allowed range remains 32..256 and Enter-to-commit behavior is unchanged. All R12.55 functionality and existing engine Git dependency resolution remain intact. Static source checks only; Windows Cargo build and GUI validation pending.

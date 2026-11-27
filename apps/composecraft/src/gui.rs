@@ -1,15 +1,16 @@
 use composition_core::{CurveMode, CurveSource, PolyData, ColorMode, Domain, Profile, parse_ofx_controls, BoundaryMode, FitAlign, FitBorderMode, FitMode, Graph, InterpolationMode, MergeFormatSource, MergeOperation, Node, NodeId, NodeOp, OnscreenControlKind, OnscreenGizmo, OnscreenGizmoLayer, OnscreenGizmoShape};
 use eframe::egui;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
-use composecraft_automation::{remoting::RemoteServer, Controller};
+use composecraft_automation::{remoting::RemoteServer, Controller, available_render_workers, display_prepared_viewer, render_preview_snapshot};
+#[path = "render_server.rs"]
+mod render_server;
+use render_server::RenderServer;
 use crate::GuiOptions;
 use crate::composition::CompositionRuntime;
 use crate::fx_session::EffectFileSession;
 use crate::diagnostics::{Diagnostics, REVISION};
 use crate::icon_assets::IconAssets;
-#[path = "recent_projects.rs"]
-mod recent_projects;
-use recent_projects::RecentProjects;
+use composecraft_automation::application_settings;
 #[path = "ofx_browser.rs"]
 mod ofx_browser;
 use ofx_browser::{BrowserAction, OfxBrowser};
@@ -131,6 +132,21 @@ impl ViewerFailureGate {
         self.failed = None;
         self.waiting = None;
     }
+}
+
+struct ViewerJob {
+    output: NodeId,
+    frame: i32,
+    key: String,
+    trace: bool,
+    remote: bool,
+    live_writer: bool,
+}
+
+struct ViewerImage {
+    dimensions: [u32; 2],
+    area: [u32; 4],
+    image: Option<egui::ColorImage>,
 }
 
 struct CropCornerDrag {
@@ -339,6 +355,11 @@ struct ComposeCraftApp {
     console_log: String,
     preview: Option<egui::TextureHandle>,
     viewer_failure_gate: ViewerFailureGate,
+    viewer_server: RenderServer<ViewerImage>,
+    viewer_job: Option<ViewerJob>,
+    writer_refresh_pending: bool,
+    thumbnail_server: RenderServer<egui::ColorImage>,
+    thumbnail_job: Option<(NodeId, i32, String, String)>,
     dirty: bool,
     ui_frames: u32,
     last_revision: u64,
@@ -350,7 +371,8 @@ struct ComposeCraftApp {
     remote_token: Option<String>,
     show_render_queue: bool,
     project_path: String,
-    recent_projects: RecentProjects,
+    recent_projects: Vec<String>,
+    render_thread_preference: usize,
     recent_target: Option<String>,
     window_title: String,
     last_window_title_check: Instant,
@@ -410,6 +432,18 @@ struct ComposeCraftApp {
 impl ComposeCraftApp {
     fn new(cc: &eframe::CreationContext<'_>, controller: Arc<Mutex<Controller>>, options: GuiOptions) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        let (preferences, preferences_error) = match application_settings::initialize() {
+            Ok(values) => (values, None),
+            Err(error) => (serde_json::Map::new(), Some(error)),
+        };
+        let render_thread_preference = application_settings::thread_preference(&preferences);
+        let effective_workers = if render_thread_preference == 0 { available_render_workers() } else { render_thread_preference };
+        controller.lock().expect("controller lock").set_render_workers(effective_workers);
+        let recent_projects = preferences.get("recent_projects").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).take(4).map(str::to_owned).collect();
+        let viewer_channels = match preferences.get("viewer_channels").and_then(Value::as_str) {
+            Some("R") => "R", Some("G") => "G", Some("B") => "B", Some("A") => "A", Some("Y") => "Y", _ => "RGB",
+        };
+        let viewer_background_rgb = preferences.get("viewer_background_rgb").cloned().and_then(|v| serde_json::from_value::<[f32; 3]>(v).ok()).unwrap_or([0.0; 3]).map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
         let mut app = Self {
             controller,
             composition: None,
@@ -439,7 +473,7 @@ impl ComposeCraftApp {
             remote_source_preview: None,
             remote_source_size: [0, 0],
             remote_selected_viewer: None,
-            viewer_background_rgb: [0.0, 0.0, 0.0],
+            viewer_background_rgb,
             show_viewer_background_picker: false,
             viewer_background_picker_position: Pos2::new(240.0, 140.0),
             moving_port: None,
@@ -488,6 +522,11 @@ impl ComposeCraftApp {
             console_log: "ComposeCraft Python 3.14 REPL\nReady. Enter executes; Shift+Enter adds a line; Ctrl+Up/Down recalls history.\n".into(),
             preview: None,
             viewer_failure_gate: ViewerFailureGate::default(),
+            viewer_server: RenderServer::new("composecraft-viewer"),
+            viewer_job: None,
+            writer_refresh_pending: false,
+            thumbnail_server: RenderServer::new("composecraft-thumbnail"),
+            thumbnail_job: None,
             dirty: true,
             ui_frames: 0,
             last_revision: 0,
@@ -499,7 +538,8 @@ impl ComposeCraftApp {
             remote_token: options.control_token,
             show_render_queue: false,
             project_path: String::new(),
-            recent_projects: RecentProjects::load(),
+            recent_projects,
+            render_thread_preference,
             recent_target: None,
             window_title: String::new(),
             last_window_title_check: Instant::now(),
@@ -520,7 +560,7 @@ impl ComposeCraftApp {
             find_text: String::new(),
             viewer_node: None,
             temporary_viewer: None,
-            viewer_channels: "RGB",
+            viewer_channels,
             viewer_fit: true,
             viewer_zoom: 1.0,
             viewer_pan: Vec2::ZERO,
@@ -588,6 +628,8 @@ impl ComposeCraftApp {
         }
         app.rescan_openfx();
         if options.remoting { app.toggle_remoting(); }
+        if let Some(error) = preferences_error { app.settings_error(error); }
+        else if let Ok(path) = application_settings::path() { app.diagnostics.push(format!("Application settings: {}", path.display())); }
         app
     }
 
@@ -671,6 +713,9 @@ impl ComposeCraftApp {
         self.dragged_node = None;
         self.node_shake = None;
         self.temporary_viewer = None;
+        self.cancel_viewer_render();
+        self.cancel_thumbnail_render();
+        self.dirty = true;
         self.thumbnail_textures.clear();
         self.thumbnail_failures.clear();
     }
@@ -688,6 +733,9 @@ impl ComposeCraftApp {
         self.pending_source = None;
         self.pending_input = None;
         self.temporary_viewer = None;
+        self.cancel_viewer_render();
+        self.cancel_thumbnail_render();
+        self.dirty = true;
         self.thumbnail_textures.clear();
         self.thumbnail_failures.clear();
     }
@@ -747,6 +795,8 @@ impl ComposeCraftApp {
     }
 
     fn after_document_change(&mut self) {
+        self.cancel_viewer_render();
+        self.cancel_thumbnail_render();
         self.container_path.clear();
         self.container_layouts.clear();
         self.root_positions.clear();
@@ -1019,9 +1069,42 @@ impl ComposeCraftApp {
         if let Some(path) = dialog.pick_file() { self.open_project_path(&path.to_string_lossy()); }
     }
 
+    fn settings_error(&mut self, error: String) {
+        self.status = format!("Application settings: {error}");
+        self.diagnostics.push(&self.status);
+    }
+
+    fn save_preference(&mut self, key: &str, value: Value) {
+        if let Err(error) = application_settings::set(key, value) { self.settings_error(error); }
+    }
+
+    fn record_recent(&mut self, path: &Path) {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned();
+        self.recent_projects.retain(|previous| previous != &path);
+        self.recent_projects.insert(0, path);
+        self.recent_projects.truncate(4);
+        self.save_preference("recent_projects", json!(self.recent_projects));
+    }
+
+    fn remove_recent(&mut self, path: &str) {
+        self.recent_projects.retain(|previous| previous != path);
+        self.save_preference("recent_projects", json!(self.recent_projects));
+    }
+
+    fn select_render_threads(&mut self, preference: usize) {
+        self.render_thread_preference = preference;
+        let workers = if preference == 0 { available_render_workers() } else { preference };
+        self.controller.lock().expect("controller lock").set_render_workers(workers);
+        self.cancel_viewer_render();
+        self.cancel_thumbnail_render();
+        self.viewer_failure_gate.clear();
+        self.dirty = true;
+        self.save_preference("render_threads", json!(preference));
+    }
+
     fn open_project_path(&mut self, path: &str) {
         if !Path::new(path).is_file() {
-            self.recent_projects.remove(path);
+            self.remove_recent(path);
             self.status = format!("Project not found: {path}");
             return;
         }
@@ -1029,7 +1112,7 @@ impl ComposeCraftApp {
             self.project_path = path.to_owned();
             self.restore_ui_document();
             self.viewer_node = self.snapshot().nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer)).map(|node| node.id);
-            self.recent_projects.record(Path::new(path));
+            self.record_recent(Path::new(path));
             self.loaded_layout_pending = true;
         }
     }
@@ -1051,7 +1134,7 @@ impl ComposeCraftApp {
         if let Some(path) = filename {
             self.save_ui_document();
             if self.command("project.save", json!({ "path": path })).is_some() {
-                self.recent_projects.record(Path::new(&path));
+                self.record_recent(Path::new(&path));
                 self.project_path = path;
                 return true;
             }
@@ -1212,6 +1295,8 @@ impl ComposeCraftApp {
                 self.render_queue_floating = false;
             }
         }
+        self.cancel_viewer_render();
+        self.cancel_thumbnail_render();
         self.thumbnail_textures.clear();
         self.thumbnail_failures.clear();
         self.selected = None;
@@ -1407,21 +1492,52 @@ impl ComposeCraftApp {
         Some(egui::ColorImage::from_rgba_unmultiplied([width, height], &result))
     }
 
-    fn make_thumbnail(&mut self, ctx: &egui::Context, id: NodeId, frame_number: i32) {
-        let key = format!("{}:{frame_number}", self.controller.lock().expect("controller lock").output_dependency_key(id));
-        if self.thumbnail_keys.get(&id).is_some_and(|previous| previous == &key) && (self.thumbnail_textures.contains_key(&id) || self.thumbnail_failures.contains(&id)) { return; }
-        self.thumbnail_textures.remove(&id);
-        self.thumbnail_failures.remove(&id);
+    fn cancel_thumbnail_render(&mut self) {
+        self.thumbnail_server.cancel();
+        self.thumbnail_job = None;
+    }
+
+    fn poll_thumbnail_render(&mut self, ctx: &egui::Context) {
+        let Some(result) = self.thumbnail_server.take() else { return; };
+        let Some((id, frame, key, scope)) = self.thumbnail_job.take() else { return; };
+        if scope != self.container_scope_key() { return; }
+        let graph = self.snapshot();
+        let Some(node) = graph.node(id) else { return; };
+        if matches!(node.op, NodeOp::Ramp { .. }) && frame != self.timeline_channel.frame() { return; }
+        let current_key = format!("{}:{frame}", self.controller.lock().expect("controller lock").transient_output_dependency_key(&graph, id));
+        if key != current_key { return; }
         self.thumbnail_keys.insert(id, key);
-        let rendered = if let Some(session) = &self.effect_session {
-            if let Some(path) = session.raster_path() {
-                Self::remote_preview_graph(&self.snapshot(), path).and_then(|graph| self.controller.lock().expect("controller lock").transient_node_frame(&graph, id, frame_number))
-            } else { self.controller.lock().expect("controller lock").render_frame(id, frame_number) }
-        } else { self.controller.lock().expect("controller lock").render_frame(id, frame_number) };
-        let Ok(frame) = rendered else {
-            self.thumbnail_failures.insert(id);
-            return;
+        match result {
+            Ok(image) => {
+                self.thumbnail_failures.remove(&id);
+                self.thumbnail_textures.insert(id, ctx.load_texture(format!("node-preview-{id}"), image, egui::TextureOptions::LINEAR));
+            }
+            Err(_) => { self.thumbnail_textures.remove(&id); self.thumbnail_failures.insert(id); }
+        }
+    }
+
+    fn make_thumbnail(&mut self, ctx: &egui::Context, id: NodeId, frame_number: i32) {
+        self.poll_thumbnail_render(ctx);
+        let graph = self.snapshot();
+        let (key, settings, workers) = {
+            let controller = self.controller.lock().expect("controller lock");
+            (format!("{}:{frame_number}", controller.transient_output_dependency_key(&graph, id)), controller.settings().clone(), controller.render_workers())
         };
+        if self.thumbnail_keys.get(&id).is_some_and(|previous| previous == &key) && (self.thumbnail_textures.contains_key(&id) || self.thumbnail_failures.contains(&id)) { return; }
+        // Thumbnails are opportunistic: never enqueue an unbounded list or compete
+        // for new jobs while a Viewer request is pending.
+        if self.viewer_server.has_work() || self.thumbnail_server.has_work() { return; }
+        let graph = if let Some(path) = self.effect_session.as_ref().and_then(EffectFileSession::raster_path) {
+            match Self::remote_preview_graph(&graph, path) { Ok(graph) => graph, Err(_) => return }
+        } else { graph };
+        self.thumbnail_job = Some((id, frame_number, key, self.container_scope_key()));
+        self.thumbnail_server.submit(ctx, move |cancelled| {
+            let (frame, _) = render_preview_snapshot(&graph, &settings, id, frame_number, workers.min(2), cancelled)?;
+            Ok(Self::thumbnail_image(&frame))
+        });
+    }
+
+    fn thumbnail_image(frame: &composition_core::Frame) -> egui::ColorImage {
         let width = 148_usize;
         let height = 75_usize;
         let fit = Self::thumbnail_fit_bounds([frame.width, frame.height], [width, height]);
@@ -1441,8 +1557,7 @@ impl ComposeCraftApp {
                 rgba.push(255);
             }
         }
-        let texture = ctx.load_texture(format!("node-preview-{id}"), egui::ColorImage::from_rgba_unmultiplied([width, height], &rgba), egui::TextureOptions::LINEAR);
-        self.thumbnail_textures.insert(id, texture);
+        egui::ColorImage::from_rgba_unmultiplied([width, height], &rgba)
     }
 
     fn display_srgb(value: f32) -> f32 {
@@ -1490,37 +1605,68 @@ impl ComposeCraftApp {
         Ok(preview)
     }
 
+    fn cancel_viewer_render(&mut self) {
+        self.viewer_server.cancel();
+        self.viewer_job = None;
+        self.writer_refresh_pending = false;
+    }
+
+    fn viewer_image(frame: Arc<composition_core::Frame>, area: [u32; 4], channels: &str) -> ViewerImage {
+        let image = if frame.width == 0 || frame.height == 0 || frame.pixels.is_empty() { None } else { Some(Self::rendered_frame_image(&frame, channels)) };
+        ViewerImage { dimensions: [frame.width, frame.height], area, image }
+    }
+
+    fn poll_viewer_render(&mut self, ctx: &egui::Context) {
+        let Some(result) = self.viewer_server.take() else { return; };
+        let Some(job) = self.viewer_job.take() else { return; };
+        if self.writer_refresh_pending { self.writer_refresh_pending = false; self.dirty = true; ctx.request_repaint(); }
+        if job.frame != self.timeline_channel.frame() { self.dirty = true; return; }
+        match result {
+            Ok(rendered) => {
+                self.viewer_failure_gate.clear();
+                if let Some(image) = rendered.image {
+                    self.viewer_source_area = Some(rendered.area);
+                    self.viewer_dimensions = rendered.dimensions;
+                    if job.trace { self.diagnostics.push(format!("VIEWER OK output={} frame={} size={}x{}", job.output, job.frame, rendered.dimensions[0], rendered.dimensions[1])); }
+                    if self.status.starts_with("Viewer:") || self.status.starts_with("Remote Viewer:") { self.status.clear(); }
+                    self.preview = Some(ctx.load_texture(if job.remote { "anicraft-viewer-preview" } else { "compositor-preview" }, image, egui::TextureOptions::LINEAR));
+                } else { self.status = "Viewer: no raster pixels available".into(); }
+            }
+            Err(error) => {
+                self.status = format!("{}Viewer: {error}", if job.remote { "Remote " } else { "" });
+                if job.trace { self.diagnostics.push(format!("VIEWER ERROR output={} frame={}: {error}", job.output, job.frame)); }
+                if error.contains("invalidated") || error.contains("render cancelled") {
+                    self.dirty = true;
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                } else if !job.remote { self.viewer_failure_gate.failed(job.output, job.frame, job.key); }
+            }
+        }
+    }
+
     fn update_remote_viewer(&mut self, ctx: &egui::Context) {
-        if !self.dirty { return; }
         let source = self.effect_session.as_ref().and_then(EffectFileSession::raster_path);
         let output = self.temporary_viewer.as_ref().map(|temporary| temporary.viewer).or(self.remote_selected_viewer);
-        let (Some(source), Some(output)) = (source, output) else { return; };
+        let (Some(source), Some(output)) = (source, output) else { self.cancel_viewer_render(); return; };
+        let revision = self.controller.lock().expect("controller lock").graph_render_revision();
+        if revision != self.last_graph_revision { self.last_graph_revision = revision; self.dirty = true; }
+        if !self.dirty { self.poll_viewer_render(ctx); return; }
         let original = self.temporary_viewer.as_ref().map(|temporary| temporary.graph.clone()).unwrap_or_else(|| self.snapshot());
         let graph = match Self::remote_preview_graph(&original, source) {
             Ok(graph) => graph,
-            Err(error) => { self.status = format!("Remote Viewer: {error}"); return; }
+            Err(error) => { self.cancel_viewer_render(); self.status = format!("Remote Viewer: {error}"); return; }
         };
+        let float_raster = self.effect_session.as_ref().and_then(EffectFileSession::float_raster).map(|(w,h,_,pixels)| (*w,*h,pixels.to_vec()));
+        let (settings, workers) = { let controller = self.controller.lock().expect("controller lock"); (controller.settings().clone(), controller.render_workers()) };
+        let channels = self.viewer_channels;
+        let frame = self.timeline_channel.frame();
         self.dirty = false;
-        let result = if let Some((width,height,_,pixels)) = self.effect_session.as_ref().and_then(EffectFileSession::float_raster) {
-            composecraft_runtime::render_branch(&original, output, *width, *height, self.timeline_channel.frame(), pixels)
-                .and_then(composecraft_runtime::crop_for_viewer).map(|(image, area)| (Arc::new(image), area))
-        } else {
-            self.controller.lock().expect("controller lock").render_transient_viewer_with_area(&graph, output, self.timeline_channel.frame())
-        };
-        match result {
-            Ok((frame, area)) => {
-                if frame.width == 0 || frame.height == 0 || frame.pixels.is_empty() { return; }
-                self.viewer_source_area = Some(area);
-                self.viewer_dimensions = [frame.width, frame.height];
-                let image = Self::rendered_frame_image(&frame, self.viewer_channels);
-                self.preview = Some(ctx.load_texture("anicraft-viewer-preview", image, egui::TextureOptions::LINEAR));
-                self.viewer_failure_gate.clear();
-            }
-            Err(error) => {
-                self.status = format!("Remote Viewer: {error}");
-                if self.remote_selected_viewer.is_none() { self.preview = self.remote_source_preview.clone(); self.viewer_dimensions = self.remote_source_size; self.viewer_source_area = None; }
-            }
-        }
+        self.viewer_job = Some(ViewerJob { output, frame, key: String::new(), trace: false, remote: true, live_writer: false });
+        self.viewer_server.submit(ctx, move |cancelled| {
+            let (image, area) = if let Some((width, height, pixels)) = float_raster {
+                composecraft_runtime::render_branch(&original, output, width, height, frame, &pixels).and_then(composecraft_runtime::crop_for_viewer).map(|(image, area)| (Arc::new(image), area))?
+            } else { render_preview_snapshot(&graph, &settings, output, frame, workers, cancelled)? };
+            Ok(Self::viewer_image(image, area, channels))
+        });
     }
 
     fn update_preview(&mut self, ctx: &egui::Context) {
@@ -1540,6 +1686,7 @@ impl ComposeCraftApp {
                     if let Some((_,_,frame,_)) = session.float_raster() { self.timeline_channel.set_frame(*frame); }
                     self.pan_extent_cache = None;
                     self.drawing_crop_cache = None;
+                    self.cancel_thumbnail_render();
                     self.thumbnail_keys.clear();
                     if self.remote_selected_viewer.is_none() && self.temporary_viewer.is_none() {
                         self.preview = Some(texture);
@@ -1568,10 +1715,11 @@ impl ComposeCraftApp {
         };
         if graph_revision != self.last_graph_revision {
             self.last_graph_revision = graph_revision;
+            let scoped = self.snapshot();
             let controller = self.controller.lock().expect("controller lock");
-            self.thumbnail_textures.retain(|id, _| self.thumbnail_keys.get(id).is_some_and(|key| key.starts_with(&format!("{}:", controller.output_dependency_key(*id)))));
-            self.thumbnail_failures.retain(|id| controller.graph().node(*id).is_some());
-            self.thumbnail_keys.retain(|id, key| key.starts_with(&format!("{}:", controller.output_dependency_key(*id))));
+            self.thumbnail_textures.retain(|id, _| self.thumbnail_keys.get(id).is_some_and(|key| key.starts_with(&format!("{}:", controller.transient_output_dependency_key(&scoped, *id)))));
+            self.thumbnail_failures.retain(|id| scoped.node(*id).is_some());
+            self.thumbnail_keys.retain(|id, key| key.starts_with(&format!("{}:", controller.transient_output_dependency_key(&scoped, *id))));
         }
         if output_key != self.last_output_key {
             self.last_output_key = output_key;
@@ -1579,9 +1727,13 @@ impl ComposeCraftApp {
         }
         if revision != self.last_revision {
             self.last_revision = revision;
-            self.dirty = true;
+            if !self.dirty && self.viewer_job.as_ref().is_some_and(|job| job.live_writer && job.frame == self.timeline_channel.frame() && job.key == self.last_output_key) {
+                // Writer progress alone must not repeatedly supersede an in-flight read.
+                self.writer_refresh_pending = true;
+            } else { self.dirty = true; }
         }
-        if !self.dirty { return; }
+        if !self.dirty { self.poll_viewer_render(ctx); return; }
+        self.cancel_viewer_render();
         self.dirty = false;
         let graph = self.snapshot();
         let trace_ofx = self.show_diagnostics && self.diagnostics.trace_ofx();
@@ -1614,49 +1766,46 @@ impl ComposeCraftApp {
             self.diagnostics.push(format!("VIEWER request output={output} frame={} reachable OFX=[{}]", evaluation.frame, reachable.join(", ")));
             if reachable.is_empty() { self.diagnostics.push("VIEWER notice: no OFX node is reachable from the selected Viewer output"); }
         }
-        let result = if let Some(temporary) = self.temporary_viewer.as_ref() {
-            self.controller.lock().expect("controller lock").render_transient_viewer_with_area(&temporary.graph, temporary.viewer, evaluation.frame)
-        } else {
-            self.controller.lock().expect("controller lock").render_frame_with_area(output, evaluation.frame)
+        let (render_graph, settings, workers) = {
+            let controller = self.controller.lock().expect("controller lock");
+            (self.temporary_viewer.as_ref().map(|temporary| temporary.graph.clone()).unwrap_or_else(|| controller.graph().clone()), controller.settings().clone(), controller.render_workers())
         };
-        // The first Viewer request can start an asynchronous Writer preview.
-        // Schedule at least one follow-up paint even when the worker finishes
-        // before the next `render_running()` check. Subsequent paints follow
-        // the Writer's existing dirty subscription.
-        if graph.node(output).is_some_and(|node| {
-            matches!(node.op, NodeOp::Write { .. }) || (matches!(node.op, NodeOp::Viewer) && node.inputs.first().copied().flatten().and_then(|id| graph.node(id)).is_some_and(|source| matches!(source.op, NodeOp::Write { .. })))
-        }) {
-            ctx.request_repaint_after(Duration::from_millis(40));
+        // Preserve the shared live Writer-preview executor and subscriptions. Its
+        // actual Writer computation runs off the GUI thread in the Controller.
+        if self.temporary_viewer.is_some() || composecraft_runtime::io_pipeline::connected_writer(&render_graph, output).is_none() {
+            let channels = self.viewer_channels;
+            let frame = evaluation.frame;
+            self.viewer_job = Some(ViewerJob { output, frame, key: attempt_key, trace: trace_ofx, remote: false, live_writer: false });
+            self.viewer_server.submit(ctx, move |cancelled| {
+                let (image, area) = render_preview_snapshot(&render_graph, &settings, output, frame, workers, cancelled)?;
+                Ok(Self::viewer_image(image, area, channels))
+            });
+            return;
         }
-        match result {
-            Ok(_) if !writer_preview_ready => {
-                self.viewer_failure_gate.clear();
-                ctx.request_repaint_after(Duration::from_millis(60));
-            }
-            Ok((frame, _)) if frame.width == 0 || frame.height == 0 || frame.pixels.is_empty() => {
-                self.viewer_failure_gate.clear();
-                self.status = "Viewer: no raster pixels available".into();
-            }
-            Ok((frame, area)) => {
-                self.viewer_source_area = Some(area);
-                self.viewer_failure_gate.clear();
-                if trace_ofx { self.diagnostics.push(format!("VIEWER OK output={output} frame={} size={}x{}", evaluation.frame, frame.width, frame.height)); }
-                if self.status.starts_with("Viewer:") { self.status.clear(); }
-                self.viewer_dimensions = [frame.width, frame.height];
-                let image = Self::rendered_frame_image(&frame, self.viewer_channels);
-                self.preview = Some(ctx.load_texture("compositor-preview", image, egui::TextureOptions::LINEAR));
-            }
+        let plan = self.controller.lock().expect("controller lock").prepare_frame_viewer(output, evaluation.frame);
+        let (executor, prepared) = match plan {
+            Ok(plan) => plan,
             Err(error) => {
                 self.status = format!("Viewer: {error}");
                 if trace_ofx { self.diagnostics.push(format!("VIEWER ERROR output={output} frame={}: {error}", evaluation.frame)); }
-                if error.contains("render invalidated") || error.contains("preview invalidated") {
-                    self.dirty = true;
-                    ctx.request_repaint_after(Duration::from_millis(80));
-                } else {
-                    self.viewer_failure_gate.failed(output, evaluation.frame, attempt_key);
-                }
+                self.viewer_failure_gate.failed(output, evaluation.frame, attempt_key);
+                return;
             }
+        };
+        // Starting the Writer can race the first ready band. Do not fetch an
+        // empty preview; its subscription will request a new display.
+        ctx.request_repaint_after(Duration::from_millis(40));
+        if !writer_preview_ready && !self.controller.lock().expect("controller lock").viewer_has_writer_preview_data(output, evaluation.frame) {
+            self.viewer_failure_gate.clear();
+            return;
         }
+        let channels = self.viewer_channels;
+        let frame = evaluation.frame;
+        self.viewer_job = Some(ViewerJob { output, frame, key: attempt_key, trace: trace_ofx, remote: false, live_writer: true });
+        self.viewer_server.submit(ctx, move |_| {
+            let (image, area) = display_prepared_viewer(executor.as_ref(), &render_graph, output, frame, prepared.as_ref())?;
+            Ok(Self::viewer_image(image, area, channels))
+        });
     }
 
     fn menu(&mut self, ui: &mut egui::Ui) {
@@ -1666,9 +1815,9 @@ impl ComposeCraftApp {
                 if ui.button("Open Project...    Ctrl+O").clicked() { self.request_document_action(PendingAction::Open, ui.ctx()); ui.close(); }
                 if ui.button("Save Project      Ctrl+S").clicked() { self.save_project(false); ui.close(); }
                 if ui.button("Save Project As... Ctrl+Shift+S").clicked() { self.save_project(true); ui.close(); }
-                if !self.recent_projects.entries().is_empty() {
+                if !self.recent_projects.is_empty() {
                     ui.menu_button("Recent Projects", |ui| {
-                        for path in self.recent_projects.entries().to_vec() {
+                        for path in self.recent_projects.clone() {
                             let caption = Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or(&path);
                             if ui.button(caption).on_hover_text(path.as_str()).clicked() {
                                 self.recent_target = Some(path);
@@ -1700,6 +1849,21 @@ impl ComposeCraftApp {
                 if ui.button("Rename Node      N").clicked() { self.begin_rename(); ui.close(); }
             });
             ui.menu_button("Render", |ui| {
+                let current = self.controller.lock().expect("controller lock").render_workers();
+                let thread_label = if self.render_thread_preference == 0 { format!("Auto ({current})") } else { current.to_string() };
+                ui.menu_button(format!("Render threads: {thread_label}"), |ui| {
+                    let capacity = available_render_workers();
+                    if ui.selectable_label(self.render_thread_preference == 0, format!("Auto ({capacity})")).clicked() {
+                        self.select_render_threads(0);
+                        ui.close();
+                    }
+                    for count in 1..=capacity {
+                        if ui.selectable_label(self.render_thread_preference == count, count.to_string()).clicked() {
+                            self.select_render_threads(count);
+                            ui.close();
+                        }
+                    }
+                });
                 if ui.button("Render Selected Writes...     F7").clicked() { self.queue_writes(true); ui.close(); }
                 if ui.button("Render All Writes...     F5").clicked() { self.queue_writes(false); ui.close(); }
                 if ui.button("Show Render Queue").clicked() { self.open_render_queue_dock(); ui.close(); }
@@ -3206,6 +3370,7 @@ impl ComposeCraftApp {
             } else if self.effect_session.is_some() {
                 if ui.selectable_label(self.remote_selected_viewer.is_none(), "Img").clicked() {
                     self.remote_selected_viewer = None;
+                    self.cancel_viewer_render();
                     self.preview = self.remote_source_preview.clone();
                     self.viewer_dimensions = self.remote_source_size;
                     self.viewer_source_area = None;
@@ -3214,6 +3379,7 @@ impl ComposeCraftApp {
             } else {
                 ui.strong(format!("Viewer{active_viewer}"));
             }
+            if self.viewer_server.has_work() { ui.weak("Rendering…"); }
             ui.separator();
             let mut viewer_index = 0;
             for node in graph.nodes().iter().filter(|node| matches!(node.op, NodeOp::Viewer) || (self.effect_session.is_none() && matches!(node.op, NodeOp::Output | NodeOp::Write { .. }))) {
@@ -3233,6 +3399,7 @@ impl ComposeCraftApp {
                 for channel in ["RGB", "R", "G", "B", "A", "Y"] {
                     if ui.selectable_label(self.viewer_channels == channel, channel).clicked() {
                         self.viewer_channels = channel;
+                        self.save_preference("viewer_channels", json!(channel));
                         self.dirty = self.effect_session.is_none() || self.remote_selected_viewer.is_some() || self.temporary_viewer.is_some();
                         ui.close();
                     }
@@ -3470,6 +3637,7 @@ impl ComposeCraftApp {
 
     fn advance_playback(&mut self, ctx: &egui::Context) {
         if !self.playing { return; }
+        if self.viewer_server.has_work() { ctx.request_repaint_after(Duration::from_millis(16)); return; }
         let settings = self.controller.lock().expect("controller lock").settings().clone();
         let interval = Duration::from_secs_f32(1.0 / settings.frame_rate);
         if self.last_playback_step.elapsed() >= interval {
@@ -4474,7 +4642,7 @@ impl ComposeCraftApp {
                 let source = graph.node(source).and_then(|node| if matches!(node.op, NodeOp::Viewer) { node.inputs.first().copied().flatten() } else { Some(source) });
                 if let Some(source) = source {
                 let previous_key = self.viewer_node.map(|viewer| self.controller.lock().expect("controller lock").output_dependency_key(viewer)).unwrap_or_default();
-                match TemporaryViewer::new(&graph, source, self.viewer_node, self.preview.clone(), self.viewer_dimensions, self.viewer_source_area, previous_key, self.timeline_channel.frame(), self.dirty) {
+                match TemporaryViewer::new(&graph, source, self.viewer_node, self.preview.clone(), self.viewer_dimensions, self.viewer_source_area, previous_key, self.timeline_channel.frame(), self.dirty || self.viewer_server.has_work()) {
                     Ok(temporary) => {
                         self.temporary_viewer = Some(temporary);
                         self.dirty = true;
@@ -4724,12 +4892,13 @@ impl eframe::App for ComposeCraftApp {
         self.diagnostics.take_ofx_events();
         if self.temporary_viewer.is_some() && !ctx.input(|input| input.key_down(egui::Key::V)) {
             if let Some(temporary) = self.temporary_viewer.take() {
+                self.cancel_viewer_render();
                 let current_key = temporary.previous_viewer.map(|viewer| self.controller.lock().expect("controller lock").output_dependency_key(viewer)).unwrap_or_default();
                 self.viewer_node = temporary.previous_viewer;
                 self.preview = if self.effect_session.is_some() && self.remote_selected_viewer.is_none() { self.remote_source_preview.clone() } else { temporary.previous_preview };
                 self.viewer_dimensions = if self.effect_session.is_some() && self.remote_selected_viewer.is_none() { self.remote_source_size } else { temporary.previous_dimensions };
                 self.viewer_source_area = temporary.previous_source_area;
-                self.dirty = if self.effect_session.is_some() { self.remote_selected_viewer.is_some() } else { temporary.previous_dirty || current_key != temporary.previous_dependency_key || self.timeline_channel.frame() != temporary.previous_frame };
+                self.dirty = if self.effect_session.is_some() { self.remote_selected_viewer.is_some() } else { temporary.previous_dirty || current_key != temporary.previous_dependency_key || self.timeline_channel.frame() != temporary.previous_frame || self.preview.is_none() };
                 ctx.request_repaint();
             }
         }
@@ -4817,6 +4986,7 @@ impl eframe::App for ComposeCraftApp {
         }
         self.advance_playback(&ctx);
         self.update_preview(&ctx);
+        self.poll_thumbnail_render(&ctx);
         self.diagnostics.take_ofx_events();
         egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(0.0)).show(ui, |ui| {
             self.menu(ui);
@@ -4930,6 +5100,7 @@ impl eframe::App for ComposeCraftApp {
                 ui.weak("Viewer background only; no alpha and no change to rendered pixels.");
             });
             self.show_viewer_background_picker = open;
+            if !open { self.save_preference("viewer_background_rgb", json!(self.viewer_background_rgb)); }
         }
         self.diagnostics.take_ofx_events();
         if self.show_diagnostics {
@@ -4964,6 +5135,9 @@ impl eframe::App for ComposeCraftApp {
 
 impl Drop for ComposeCraftApp {
     fn drop(&mut self) {
+        self.cancel_viewer_render();
+        self.cancel_thumbnail_render();
+        if self.show_viewer_background_picker { self.save_preference("viewer_background_rgb", json!(self.viewer_background_rgb)); }
         self.publish_effect_session(true);
     }
 }

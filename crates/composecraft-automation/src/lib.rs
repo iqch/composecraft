@@ -3,6 +3,7 @@
 pub mod remoting;
 pub mod assets;
 pub mod presets;
+pub mod application_settings;
 use composecraft_runtime::io_pipeline;
 
 use image::ImageFormat;
@@ -101,6 +102,7 @@ pub struct Controller {
     write_preview: Arc<Mutex<Option<ActiveWritePreview>>>,
     preview_revision: Arc<AtomicU64>,
     writer_render_gate: Arc<Mutex<()>>,
+    render_workers: usize,
 }
 
 impl Default for Controller {
@@ -110,7 +112,7 @@ impl Default for Controller {
         let ui_state = json!({});
         let saved_fingerprint = serde_json::to_string(&json!({ "graph": graph, "settings": settings, "ui": ui_state })).unwrap_or_default();
         let saved_content_fingerprint = serde_json::to_string(&json!({ "graph": graph, "settings": settings })).unwrap_or_default();
-        Self { graph, settings, ui_state, queue: Arc::new(Mutex::new(RenderQueue::default())), revision: 0, render_revision: 0, undo_stack: Vec::new(), redo_stack: Vec::new(), last_history_action: None, last_history_time: None, saved_fingerprint, saved_content_fingerprint, clean_new_scene_content: None, composition_nodes: None, write_preview: Arc::new(Mutex::new(None)), preview_revision: Arc::new(AtomicU64::new(0)), writer_render_gate: Arc::new(Mutex::new(())) }
+        Self { graph, settings, ui_state, queue: Arc::new(Mutex::new(RenderQueue::default())), revision: 0, render_revision: 0, undo_stack: Vec::new(), redo_stack: Vec::new(), last_history_action: None, last_history_time: None, saved_fingerprint, saved_content_fingerprint, clean_new_scene_content: None, composition_nodes: None, write_preview: Arc::new(Mutex::new(None)), preview_revision: Arc::new(AtomicU64::new(0)), writer_render_gate: Arc::new(Mutex::new(())), render_workers: default_render_workers() }
     }
 }
 
@@ -155,9 +157,61 @@ fn insert_described_ofx(graph: &mut Graph, operation: NodeOp, name: &str, after:
     Ok(id)
 }
 
+/// Application-local CPU budget; never serialized into the graph.
+pub fn available_render_workers() -> usize {
+    thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 32)
+}
+
+fn default_render_workers() -> usize {
+    let preference = application_settings::read().map(|values| application_settings::thread_preference(&values)).unwrap_or(0);
+    if preference == 0 { available_render_workers() } else { preference.clamp(1, available_render_workers()) }
+}
+
+fn configured_executor(graph: &Graph, settings: &ProjectSettings, output: NodeId, frame: i32, context: ExecutionContext, workers: usize) -> Result<(Arc<PacketExecutor>, Arc<PreparedGraph>), String> {
+    let (mut prepared, source) = io_pipeline::prepare(graph, settings, output, frame)?;
+    Arc::make_mut(&mut prepared).render.workers = workers.clamp(1, available_render_workers());
+    let executor = Arc::new(PacketExecutor::with_context(Arc::clone(&prepared), source, context)?);
+    Ok((executor, prepared))
+}
+
+/// Detached Viewer/thumbnail render. The caller owns an immutable graph snapshot.
+/// A temporary Viewer on a Writer calculates preview only, never writes a file.
+pub fn render_preview_snapshot(graph: &Graph, settings: &ProjectSettings, output: NodeId, frame: i32, workers: usize, cancelled: &AtomicBool) -> Result<(Arc<Frame>, [u32; 4]), String> {
+    if cancelled.load(Ordering::Acquire) { return Err("render cancelled".into()); }
+    let (executor, prepared) = configured_executor(graph, settings, output, frame, ExecutionContext::Preview, workers)?;
+    if let Some(writer) = io_pipeline::connected_writer(graph, output) {
+        executor.preview_write_frame_at(writer, frame, cancelled)?;
+    }
+    if cancelled.load(Ordering::Acquire) { return Err("render cancelled".into()); }
+    io_pipeline::display_with_area(executor.as_ref(), graph, output, frame, prepared.as_ref())
+}
+
+/// Read a prepared Viewer, including a live Writer preview. CORE-R18 can
+/// invalidate the read when another Writer band is published; retry briefly.
+pub fn display_prepared_viewer(executor: &PacketExecutor, graph: &Graph, node: NodeId, frame: i32, prepared: &PreparedGraph) -> Result<(Arc<Frame>, [u32; 4]), String> {
+    for attempt in 0..3 {
+        match io_pipeline::display_with_area(executor, graph, node, frame, prepared) {
+            Err(error) if attempt < 2 && (error.contains("invalidated") || error.contains("render cancelled")) => continue,
+            result => return result,
+        }
+    }
+    unreachable!("Viewer retry loop always returns")
+}
+
 impl Controller {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn render_workers(&self) -> usize { self.render_workers }
+
+    pub fn set_render_workers(&mut self, workers: usize) {
+        let workers = workers.clamp(1, available_render_workers());
+        if self.render_workers != workers {
+            self.render_workers = workers;
+            if !self.queue.lock().is_ok_and(|queue| queue.running) { self.cancel_writer_preview(); }
+            self.preview_revision.fetch_add(1, Ordering::AcqRel);
+        }
     }
 
     fn cancel_writer_preview(&self) {
@@ -329,6 +383,10 @@ impl Controller {
         dependency_key_for(&self.graph, &self.settings, output)
     }
 
+    pub fn transient_output_dependency_key(&self, graph: &Graph, output: NodeId) -> String {
+        dependency_key_for(graph, &self.settings, output)
+    }
+
     pub fn viewer_has_writer_preview_data(&self, output: NodeId, frame: i32) -> bool {
         let Some(writer) = io_pipeline::connected_writer(&self.graph, output) else { return true };
         self.write_preview.lock().ok().and_then(|active| active.as_ref().map(|preview| {
@@ -376,7 +434,7 @@ impl Controller {
         &self.settings
     }
 
-    pub fn render_frame_with_area(&self, node: NodeId, frame: i32) -> Result<(Arc<Frame>, [u32; 4]), String> {
+    pub fn prepare_frame_viewer(&self, node: NodeId, frame: i32) -> Result<(Arc<PacketExecutor>, Arc<PreparedGraph>), String> {
         let writer = io_pipeline::connected_writer(&self.graph, node);
             let current = self.write_preview.lock().ok().and_then(|value| value.as_ref().and_then(|active| {
                 if active.dependency_key == self.output_dependency_key(active.writer) && active.frame == frame && writer == Some(active.writer) {
@@ -388,7 +446,7 @@ impl Controller {
                 if let Some(error) = error { return Err(format!("Writer preview: {error}")); }
                 (executor, prepared)
             } else {
-                let (executor, prepared) = io_pipeline::executor(&self.graph, &self.settings, node, frame, ExecutionContext::Preview)?;
+                let (executor, prepared) = configured_executor(&self.graph, &self.settings, node, frame, ExecutionContext::Preview, self.render_workers)?;
                 if let Some(writer) = writer {
                     let subscription = self.graph.nodes().iter().find(|candidate| {
                         matches!(candidate.op, NodeOp::Viewer) && candidate.inputs.first().copied().flatten() == Some(writer)
@@ -421,15 +479,12 @@ impl Controller {
                 }
                 (executor, prepared)
             };
-            // A concurrent Writer stripe can invalidate the current request.
-            // Retrying the Viewer read is safe; the executor retains completed stripes.
-            for attempt in 0..3 {
-                match io_pipeline::display_with_area(executor.as_ref(), &self.graph, node, frame, prepared.as_ref()) {
-                    Err(error) if attempt < 2 && error.contains("invalidated") => continue,
-                    result => return result,
-                }
-            }
-            unreachable!("Viewer retry loop always returns")
+            Ok((executor, prepared))
+    }
+
+    pub fn render_frame_with_area(&self, node: NodeId, frame: i32) -> Result<(Arc<Frame>, [u32; 4]), String> {
+        let (executor, prepared) = self.prepare_frame_viewer(node, frame)?;
+        display_prepared_viewer(executor.as_ref(), &self.graph, node, frame, prepared.as_ref())
     }
 
     pub fn render_frame(&self, node: NodeId, frame: i32) -> Result<Arc<Frame>, String> {
@@ -440,17 +495,7 @@ impl Controller {
         if !graph.node(viewer).is_some_and(|node| matches!(node.op, NodeOp::Viewer)) {
             return Err(format!("temporary viewer {viewer} is missing"));
         }
-        let (executor, prepared) = io_pipeline::executor(graph, &self.settings, viewer, frame, ExecutionContext::Preview)?;
-            if let Some(writer) = io_pipeline::connected_writer(graph, viewer) {
-                if let Some(NodeOp::Write { roi_rows, .. }) = graph.node(writer).map(|node| &node.op) {
-                    let step = (*roi_rows).max(1);
-                    for y in (0..prepared.render.height).step_by(step as usize) {
-                        let region = composition_node_api::Region { x: 0, y, width: prepared.render.width, height: step.min(prepared.render.height - y) };
-                        executor.preview_write_region_frame(writer, frame, region)?;
-                    }
-                }
-            }
-        io_pipeline::display_with_area(executor.as_ref(), graph, viewer, frame, prepared.as_ref())
+        render_preview_snapshot(graph, &self.settings, viewer, frame, self.render_workers, &AtomicBool::new(false))
     }
 
     pub fn render_transient_viewer(&self, graph: &Graph, viewer: NodeId, frame: i32) -> Result<Arc<Frame>, String> {
@@ -459,19 +504,19 @@ impl Controller {
 
     pub fn transient_data(&self, graph: &Graph, node: NodeId, port: usize, frame: i32) -> Result<Arc<composition_node_api::Packet>, String> {
         let direct_geometry = port == 1 && graph.node(node).is_some_and(|n| !n.disabled && matches!(&n.op, NodeOp::PolyCurve { .. } | NodeOp::SdfMeta { .. }));
-        let executor = if direct_geometry { io_pipeline::data_executor(graph, &self.settings, node, frame, ExecutionContext::Preview)? } else { io_pipeline::executor(graph, &self.settings, node, frame, ExecutionContext::Preview)?.0 };
+        let executor = if direct_geometry { io_pipeline::data_executor(graph, &self.settings, node, frame, ExecutionContext::Preview)? } else { configured_executor(graph, &self.settings, node, frame, ExecutionContext::Preview, self.render_workers)?.0 };
         executor.request_data_frame(node, port, frame)
     }
 
     pub fn transient_crop_bounds(&self, graph: &Graph, node: NodeId, frame: i32) -> Result<Option<[u32; 4]>, String> {
-        let (executor, prepared) = io_pipeline::executor(graph, &self.settings, node, frame, ExecutionContext::Preview)?;
+        let (executor, prepared) = configured_executor(graph, &self.settings, node, frame, ExecutionContext::Preview, self.render_workers)?;
         let region = composition_node_api::Region { x: 0, y: 0, width: prepared.render.width, height: prepared.render.height };
         let packet = executor.request_frame(node, 0, frame, region)?;
         Ok(packet.raster_info().and_then(|info| info.crop_bounds))
     }
 
     pub fn transient_node_frame(&self, graph: &Graph, node: NodeId, frame: i32) -> Result<Arc<Frame>, String> {
-        let (executor, prepared) = io_pipeline::executor(graph, &self.settings, node, frame, ExecutionContext::Preview)?;
+        let (executor, prepared) = configured_executor(graph, &self.settings, node, frame, ExecutionContext::Preview, self.render_workers)?;
         io_pipeline::display(executor.as_ref(), graph, node, frame, prepared.as_ref())
     }
 
@@ -904,7 +949,7 @@ impl Controller {
                 let y = u32_param(params, "y")?;
                 let frame = params.get("frame").and_then(Value::as_i64).unwrap_or(1) as i32;
                 let settings = ProjectSettings { width, height, ..self.settings.clone() };
-                let (executor, prepared) = io_pipeline::executor(&self.graph, &settings, output, frame, ExecutionContext::Compute)?;
+                let (executor, prepared) = configured_executor(&self.graph, &settings, output, frame, ExecutionContext::Compute, self.render_workers)?;
                 let result = io_pipeline::display(executor.as_ref(), &self.graph, output, frame, prepared.as_ref())?;
                 let pixel = result.pixel(x, y).ok_or("pixel coordinates out of frame bounds")?;
                 Ok(json!({ "rgba": pixel.straight(), "premultiplied": pixel.rgba, "x": x, "y": y }))
@@ -913,7 +958,7 @@ impl Controller {
                 let (output, width, height) = render_params(params)?;
                 let frame = params.get("frame").and_then(Value::as_i64).unwrap_or(1) as i32;
                 let settings = ProjectSettings { width, height, ..self.settings.clone() };
-                let (executor, prepared) = io_pipeline::executor(&self.graph, &settings, output, frame, ExecutionContext::Compute)?;
+                let (executor, prepared) = configured_executor(&self.graph, &settings, output, frame, ExecutionContext::Compute, self.render_workers)?;
                 let image = io_pipeline::display(executor.as_ref(), &self.graph, output, frame, prepared.as_ref())?;
                 let mut sum = [0.0_f64; 4];
                 for pixel in &image.pixels {
@@ -995,11 +1040,12 @@ impl Controller {
                 let preview_revision = Arc::clone(&self.preview_revision);
                 let writer_render_gate = Arc::clone(&self.writer_render_gate);
                 let graph_revision = self.render_revision;
+                let workers = self.render_workers;
                 if method == "render.start" {
-                    thread::spawn(move || run_queue(graph, settings, state, write_preview, preview_revision, writer_render_gate, graph_revision));
+                    thread::spawn(move || run_queue(graph, settings, state, write_preview, preview_revision, writer_render_gate, graph_revision, workers));
                     Ok(json!({ "running": true }))
                 } else {
-                    run_queue(graph, settings, state, write_preview, preview_revision, writer_render_gate, graph_revision);
+                    run_queue(graph, settings, state, write_preview, preview_revision, writer_render_gate, graph_revision, workers);
                     self.execute("render.jobs", &Value::Null)
                 }
             }
@@ -1096,7 +1142,7 @@ fn output_format(filename: &str) -> Option<ImageFormat> {
     }
 }
 
-fn run_queue(graph: Graph, settings: ProjectSettings, queue: Arc<Mutex<RenderQueue>>, write_preview: Arc<Mutex<Option<ActiveWritePreview>>>, preview_revision: Arc<AtomicU64>, writer_render_gate: Arc<Mutex<()>>, graph_revision: u64) {
+fn run_queue(graph: Graph, settings: ProjectSettings, queue: Arc<Mutex<RenderQueue>>, write_preview: Arc<Mutex<Option<ActiveWritePreview>>>, preview_revision: Arc<AtomicU64>, writer_render_gate: Arc<Mutex<()>>, graph_revision: u64, workers: usize) {
     loop {
         let job = {
             let Ok(mut state) = queue.lock() else { return; };
@@ -1125,7 +1171,7 @@ fn run_queue(graph: Graph, settings: ProjectSettings, queue: Arc<Mutex<RenderQue
                 }
             }
             let _serial = writer_render_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            let result = io_pipeline::executor(&graph, &settings, job.write_node, frame_number, ExecutionContext::DiskExport).and_then(|(executor, prepared)| {
+            let result = configured_executor(&graph, &settings, job.write_node, frame_number, ExecutionContext::DiskExport, workers).and_then(|(executor, prepared)| {
                     let subscription = graph.nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer) && node.inputs.first().copied().flatten() == Some(job.write_node)).map(|viewer| executor.subscribe_viewer(viewer.id)).unwrap_or_else(|| executor.subscribe_output(job.write_node, 0))?;
                     if let Ok(mut active) = write_preview.lock() {
                         if let Some(previous) = active.as_ref().and_then(|previous| previous.task.as_ref()) {

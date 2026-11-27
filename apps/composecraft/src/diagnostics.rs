@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
-pub const REVISION: &str = "CC-CURVE-FIELDS-R12.56";
+pub const REVISION: &str = "CC-PARALLEL-RENDER-R12.57";
 const LIMIT: usize = 2400;
 
 pub(crate) struct Diagnostics {
@@ -53,6 +53,8 @@ impl Diagnostics {
                         self.push("Diagnostics cleared");
                     }
                 });
+                let stats = composition_engine::scheduler_stats();
+                ui.monospace(format!("ROI pool: active {}/{} · peak {} · in flight {} · reserved {:.1} MiB", stats.active, stats.capacity, stats.peak, stats.in_flight, stats.reserved_pixel_bytes as f64 / 1048576.0));
                 ui.weak("Enable Capture OFX, then Refresh Viewer. Native render errors, input ROIs and output pixel statistics appear below.");
                 ui.separator();
                 eframe::egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height().max(120.0)).stick_to_bottom(true).show(ui, |ui| {

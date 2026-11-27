@@ -1,0 +1,160 @@
+use composition_core::{NodeOp, PreparedGraph, RenderSettings};
+use composecraft_automation::Controller;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+pub(crate) struct EffectFileSession {
+    path: PathBuf,
+    raster_path: Option<PathBuf>,
+    raster_version: Option<(SystemTime, u64)>,
+    float_raster: Option<(u32, u32, i32, Vec<[f32;4]>)>,
+    layer_bounds: Option<[u32; 4]>,
+    pub(crate) title: String,
+    published_semantics: String,
+    published_document: String,
+}
+
+impl EffectFileSession {
+    pub(crate) fn new(path: impl Into<PathBuf>, title: String, raster_path: Option<PathBuf>) -> Self {
+        Self { path: path.into(), raster_path, raster_version: None, float_raster: None, layer_bounds: None, title, published_semantics: String::new(), published_document: String::new() }
+    }
+
+    pub(crate) fn float_raster(&self) -> Option<&(u32,u32,i32,Vec<[f32;4]>)> { self.float_raster.as_ref() }
+
+    pub(crate) fn layer_bounds(&self) -> Option<[u32; 4]> { self.layer_bounds }
+    pub(crate) fn raster_path(&self) -> Option<&std::path::Path> { self.raster_path.as_deref() }
+
+    fn refresh_bounds(&mut self) {
+        let Some(path) = &self.raster_path else { return; };
+        let bounds_path = path.with_extension("bounds.json");
+        let Ok(metadata) = std::fs::metadata(&bounds_path) else { self.layer_bounds = None; return; };
+        if metadata.len() > 4096 { self.layer_bounds = None; return; }
+        let Ok(bytes) = std::fs::read(bounds_path) else { return; };
+        let Ok(data) = serde_json::from_slice::<Value>(&bytes) else { return; };
+        let parsed = data.get("layer_bounds").or_else(|| data.get("bounds")).and_then(Value::as_array).filter(|bounds| bounds.len() == 4).and_then(|values| {
+            let bounds: Vec<u32> = values.iter().map(|value| value.as_u64().and_then(|n| u32::try_from(n).ok())).collect::<Option<_>>()?;
+            let canvas = data.get("canvas")?.as_array().filter(|size| size.len() == 2)?;
+            let width = u32::try_from(canvas[0].as_u64()?).ok()?;
+            let height = u32::try_from(canvas[1].as_u64()?).ok()?;
+            if bounds[0] > bounds[2] || bounds[1] > bounds[3] || bounds[2] > width || bounds[3] > height { return None; }
+            Some([bounds[0], bounds[1], bounds[2], bounds[3]])
+        });
+        self.layer_bounds = parsed;
+    }
+
+    pub(crate) fn request_raster(&self) -> Result<(), String> {
+        let path = self.raster_path.as_ref().ok_or("AniCraft raster transfer was not configured")?;
+        std::fs::write(path.with_extension("request"), b"refresh").map_err(|error| format!("cannot request AniCraft source raster: {error}"))
+    }
+
+    pub(crate) fn raster_update(&mut self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        self.refresh_bounds();
+        let Some(path) = &self.raster_path else { return Ok(None); };
+        let metadata = std::fs::metadata(path).map_err(|error| format!("AniCraft source raster: {error}"))?;
+        let version = (metadata.modified().map_err(|error| error.to_string())?, metadata.len());
+        if self.raster_version == Some(version) { return Ok(None); }
+        if metadata.len() > 256 * 1024 * 1024 { return Err("AniCraft raster exceeds maximum transfer size".into()); }
+        let bytes = std::fs::read(path).map_err(|error| format!("AniCraft raster: {error}"))?;
+        let rgba = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(|error| format!("AniCraft raster decode: {error}"))?.into_rgba8();
+        let (width, height) = rgba.dimensions();
+        let float_path = path.with_extension("rgba32f");
+        let float_raster = if float_path.is_file() {
+            let metadata = std::fs::metadata(&float_path).map_err(|error| error.to_string())?;
+            if metadata.len() != 20 + u64::from(width)*u64::from(height)*16 { return Err("float raster does not match PNG dimensions".into()); }
+            let result = composecraft_runtime::decode_float_raster(&std::fs::read(float_path).map_err(|error| error.to_string())?)?;
+            if (result.0,result.1) != (width,height) { return Err("float raster does not match PNG dimensions".into()); }
+            Some(result)
+        } else { None };
+        self.float_raster = float_raster;
+        self.raster_version = Some(version);
+        Ok(Some((width, height, rgba.into_raw())))
+    }
+
+    pub(crate) fn publish(&mut self, controller: &Controller, force: bool) -> Result<bool, String> {
+        let graph = controller.graph();
+        let settings = controller.settings();
+        let semantics = serde_json::to_string(&(graph, settings)).map_err(|error| error.to_string())?;
+        if !force && semantics == self.published_semantics { return Ok(false); }
+        let writer = graph.nodes().iter().find(|node| node.name == composecraft_runtime::OUTPUT_NAME && matches!(node.op, NodeOp::Write { .. } | NodeOp::Output)).ok_or("AC_RESULT Writer is missing")?;
+        let mut render = RenderSettings::for_output(writer.id, settings.width, settings.height);
+        render.first_frame = settings.first_frame;
+        render.last_frame = settings.last_frame;
+        render.frame = settings.first_frame;
+        render.frame_rate = settings.frame_rate;
+        let script = PreparedGraph::new(graph.clone(), render)?;
+        let ui_state = controller.ui_state().clone();
+        let data: Value = json!({"version":script.version,"graph":script.graph,"render":script.render,"ui":ui_state,"settings":settings});
+        composecraft_runtime::validate_script(&data)?;
+        let document = serde_json::to_string_pretty(&data).map_err(|error| error.to_string())?;
+        if !force && document == self.published_document { self.published_semantics = semantics; return Ok(false); }
+        self.atomic_write(document.as_bytes())?;
+        self.published_semantics = semantics;
+        self.published_document = document;
+        Ok(true)
+    }
+
+    fn atomic_write(&self, bytes: &[u8]) -> Result<(), String> {
+        let name = self.path.file_name().and_then(|name| name.to_str()).ok_or("invalid session filename")?;
+        let temp = self.path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+        std::fs::write(&temp, bytes).map_err(|error| format!("cannot write session: {error}"))?;
+        std::fs::rename(&temp, &self.path).map_err(|error| format!("cannot commit session: {error}"))?;
+        Ok(())
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn raster_arrives_at_start_and_can_be_requested_again() {
+        let path = std::env::temp_dir().join(format!("cc-fx-raster-{}-{}.png", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        image::save_buffer_with_format(&path, &[255, 0, 0, 255, 0, 255, 0, 255], 2, 1, image::ColorType::Rgba8, image::ImageFormat::Png).unwrap();
+        let mut session = EffectFileSession::new("session.json", "Test".into(), Some(path.clone()));
+        let (width, height, pixels) = session.raster_update().unwrap().unwrap();
+        assert_eq!((width, height), (2, 1));
+        assert_eq!(pixels, vec![255, 0, 0, 255, 0, 255, 0, 255]);
+        assert!(session.raster_update().unwrap().is_none());
+        session.request_raster().unwrap();
+        assert!(path.with_extension("request").is_file());
+        let _ = std::fs::remove_file(path.with_extension("request"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn remote_destination_bounds_refresh_without_reloading_raster() {
+        let path = std::env::temp_dir().join(format!("cc-fx-bounds-{}.png", std::process::id()));
+        image::save_buffer_with_format(&path, &[255, 255, 255, 255], 1, 1, image::ColorType::Rgba8, image::ImageFormat::Png).unwrap();
+        let bounds_path = path.with_extension("bounds.json");
+        std::fs::write(&bounds_path, r#"{"canvas":[1,1],"bounds":[0,0,1,1]}"#).unwrap();
+        let mut session = EffectFileSession::new("session.json", "Test".into(), Some(path.clone()));
+        assert!(session.raster_update().unwrap().is_some());
+        assert_eq!(session.layer_bounds(), Some([0, 0, 1, 1]));
+        std::fs::write(&bounds_path, r#"{"canvas":[1,1],"bounds":[0,0,0,0],"layer_bounds":[0,0,1,1],"content_bounds":[0,0,0,0]}"#).unwrap();
+        assert!(session.raster_update().unwrap().is_none());
+        assert_eq!(session.layer_bounds(), Some([0, 0, 1, 1]), "layer contour cannot follow content alpha");
+        std::fs::write(&bounds_path, r#"{"canvas":[1,1],"bounds":[0,0,0,0]}"#).unwrap();
+        assert!(session.raster_update().unwrap().is_none());
+        assert_eq!(session.layer_bounds(), Some([0, 0, 0, 0]));
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(bounds_path);
+    }
+
+    #[test]
+    fn layout_only_does_not_publish_until_close() {
+        let mut controller = Controller::new();
+        let path = std::env::temp_dir().join(format!("cc-effect-session-test-{}.json", std::process::id()));
+        let initial = composecraft_runtime::template(4, 4).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&initial).unwrap()).unwrap();
+        controller.execute("project.load", &json!({"path":path})).unwrap();
+        let mut session = EffectFileSession::new(&path, "Test".into(), None);
+        assert!(session.publish(&controller, false).unwrap());
+        controller.execute("project.ui.set", &json!({"positions":{"1":[44.0,66.0]}})).unwrap();
+        assert!(!session.publish(&controller, false).unwrap());
+        assert!(session.publish(&controller, true).unwrap());
+        let final_data: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(final_data["ui"]["positions"]["1"], json!([44.0,66.0]));
+        let _ = std::fs::remove_file(path);
+    }
+}

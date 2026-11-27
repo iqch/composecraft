@@ -1,0 +1,9 @@
+# Automatic Git update of shared engine
+
+## R12.52 — automatic Craft Compositor Git updates
+
+Every application build/check/test/run mode that calls `VERIFY_SOURCES` first resolves the latest published `main` of `iqch/craft-compositor` with `cargo update -p composition-core`. All workspace dependencies from that Git source are resolved together by Cargo. A missing lockfile is generated once. This does not run an unrestricted `cargo update`; the resolver may still change other packages when required for compatibility. The lockfile is included in the existing source fingerprint, so dependency changes are visible before compilation. No automatic clean or local engine checkout is required. A failed update stops the build and is captured in its usual diagnostic log.
+
+Set `COMPOSECRAFT_UPDATE_CORE=0` to skip the update and retain the locked revision (Cargo can still download missing dependencies or resolve changed manifests). For a fully offline build with previously cached dependencies, also set `CARGO_NET_OFFLINE=true`. Unset these variables to resume the default behavior. The `clean`, `core-check`, and `core-test` modes do not update the application's Git dependency; the latter two still operate on a local engine checkout. Direct Cargo invocations outside the wrapper are unchanged. Keep and commit the resulting `Cargo.lock` for reproducibility. API changes or incompatible dependency updates may require a coordinated application patch; automatic update does not guarantee compatibility. AniCraft is unchanged. Windows execution remains to be verified.
+
+Static validation: verified all nine application build/run entry paths reach the single update step before source verification, three exempt modes do not, and eight Git dependency declarations share the same source. No CMD or Cargo runtime available.

@@ -1,0 +1,60 @@
+# Agent and local control protocol
+
+## Shared command dispatcher
+
+`composecraft-automation::Controller` owns the graph and project settings. GUI, Python and CLI call its `execute(method, params)` implementation; the socket listener forwards allowed JSON-lines requests to the same controller. Python executes through `natron.execute`. A GUI action and a script command should produce identical document mutations.
+
+## Headless stdin transport
+
+Run `composecraft agent` or `scripts\build\build.cmd agent`. Each input line is one JSON object. A response echoes `id` and includes `result` or `error`:
+
+```json
+{"id":1,"method":"graph.demo"}
+{"id":2,"method":"document.inspect"}
+```
+
+This transport has no per-request authentication because it is the local process's stdin. It is not an MCP endpoint.
+
+## Available commands
+
+| Category | Commands |
+|---|---|
+| Discover | `engine.commands`, `engine.execute`, `document.inspect` |
+| Project | `project.settings`, `project.configure`, `project.save`, `project.load` |
+| Graph | `graph.reset`, `graph.demo`, `graph.add`, `graph.remove`, `graph.set_op`, `graph.rename`, `graph.connect`, `graph.disconnect`, `graph.export`, `graph.import` |
+| Rendering | `render.pixel`, `render.inspect`, `render.enqueue`, `render.jobs`, `render.start`, `render.execute` |
+
+`render.enqueue` receives `{"write":NODE_ID}` and validates a Write node, filename, frame range and increment. `render.start` queues work on a worker thread and returns immediately. `render.execute` executes the queue synchronously, suitable for headless tests. `render.jobs` returns `running` and per-job status, completed and total frames, filename and error.
+
+## Socket remoting implemented in this patch
+
+The native GUI can listen at `127.0.0.1:50495` when manually enabled or started with `--control`. Override using `--control-port PORT` or `--control-port=PORT` (0 requests a system-assigned port). Remoting is disabled by default. Disable it from the top menu at any time; the listener stops accepting connections, and existing clients finish on the next socket timeout. The listener is local-only, with a maximum of eight simultaneous connections, a 128 KiB per-line ceiling and socket I/O timeouts.
+
+Authentication must be the first message on every new connection:
+
+```json
+{"id":"auth","method":"auth","params":{"token":"<64-hex>"}}
+```
+
+A successful reply includes `{"authenticated":true,"protocol":"composecraft-jsonl-v1"}`. Any unauthenticated command fails and the socket closes. Generate a random token automatically or set a private 64-character hexadecimal token through `COMPOSECRAFT_CONTROL_TOKEN`. For generated tokens, the GUI's **Remote → Copy Access Token** copies the credential to the clipboard. Tokens are never printed to the build log by the server.
+
+The socket's **explicit capabilities** in this phase are `engine.commands`, `document.inspect`, `project.settings`, `graph.export`, `render.jobs`, `graph.reset`, `graph.demo`, `graph.remove`, `graph.rename`, `graph.connect`, `graph.disconnect`, `graph.add`, and `graph.set_op`. Remote graph add/change may not create file-backed Read/Write operations or external ImageInput. It intentionally refuses `project.save/load`, `project.configure`, `render.pixel/inspect/enqueue/start/execute`, `graph.import`, `engine.execute` and any arbitrary Python invocation. File access roots are not yet supported, so network file effects remain denied even after authentication.
+
+This is a restricted local control service, not a complete security sandbox. A valid bearer token can still mutate the in-memory graph; localhost must not be transparently bridged to an untrusted network. MCP transport, scoped filesystem capabilities and binary frame I/O are future work.
+
+## Python and transport-neutral I/O
+
+Use the same command objects from Python:
+
+```python
+import natron
+
+result = natron.execute("graph.add", {"name": "Background", "op": {"kind": "background", "rgba": [0.2, 0.3, 0.5, 1.0]}})
+print(result)
+```
+
+For Read/Write fields and proposed agent-managed frames or socket stream descriptors, see [Read/Write transports](io-transports.md). Avoid embedding network or file-specific behaviour inside `compositor-core`.
+
+## Pipeline topology commands (2026-11-21)
+
+The shared controller also supports `graph.detach` with `{"id": 4, "mode": "all"}`, `{"id": 4, "mode": "outputs"}` and `{"id": 4, "mode": "inputs"}`; `graph.insert_after` with `{"source": 1, "inserted": 4}`; and `graph.add_after` with `{"source": 1, "name": "Invert", "op": {"kind": "invert"}}`. Existing `graph.remove` now bypasses deleted nodes, and `graph.splice` accepts a processing node with at least one input, preserving the target's other input slots. Each command is one undoable transaction. Authenticated localhost remoting allows these topology operations, but rejects file-I/O and native OpenFX node creation through `graph.add_after` just as it does through `graph.add`.

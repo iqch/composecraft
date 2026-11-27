@@ -1,0 +1,7 @@
+# 2026-11-21 — Composition editor IPC and GUI refinements
+
+Implemented Natron editor entry `nr.exe --composition-session` and independent `natron-composition` crate, paired with the PhotoCraft 0.23.1 bridge protocol. The protected Reader/Writer graph is created on initialization; connection messages and 16-line RGBA32F stripes are exchanged over authenticated local IPC; graph revisions cancel stale render work. The Renderer is `natron-render`, which remains independent of GUI. The main Reader is connected to PhotoCraft-supplied pixels; CPU pixel-local effects can stream output to the PhotoCraft Writer. Progressive small Viewer preview is generated from finished strips. Normal Natron document behavior is preserved outside Composition mode.
+
+GUI fixes from the same request: suppress Node Graph wheel navigation while OpenFX or another floating dialog is active; hide Python Console and Render Queue by default, leaving Viewer, Node Graph and Properties; enlarge the OpenFX dialog and use wider, more legible effect rows. Existing documents explicitly storing visible tool docks retain their saved layout.
+
+Not yet completed: PhotoCraft compositor application of received stripes, dynamic PhotoCraft source-change notifications, multiple named `$PHC_DOC.<layer>` sources on one session, full-frame/ROI OpenFX adapters, and native regression tests on Windows. See `docs/integration/photocraft-session.md`.

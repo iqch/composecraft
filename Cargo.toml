@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/composecraft-composition",
+    "crates/composecraft-automation",
+    "apps/composecraft",
+]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+composition-core = { git = "https://github.com/iqch/craft-compositor", branch = "main" }
+composition-engine = { git = "https://github.com/iqch/craft-compositor", branch = "main" }
+composition-node-api = { git = "https://github.com/iqch/craft-compositor", branch = "main" }
+composecraft-automation = { path = "crates/composecraft-automation" }
+composecraft-runtime = { git = "https://github.com/iqch/craft-compositor", branch = "main" }
+composition-node-registry = { git = "https://github.com/iqch/craft-compositor", branch = "main" }
+composition-node-ofx = { git = "https://github.com/iqch/craft-compositor", branch = "main" }
+composition-io-files = { git = "https://github.com/iqch/craft-compositor", branch = "main" }
+composecraft-ofx = { git = "https://github.com/iqch/craft-compositor", branch = "main" }
+
+[patch.crates-io]
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "e9711ca9b69772f875ae0d1cef1977ff8c16234d" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "e9711ca9b69772f875ae0d1cef1977ff8c16234d" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "e9711ca9b69772f875ae0d1cef1977ff8c16234d" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "e9711ca9b69772f875ae0d1cef1977ff8c16234d" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "e9711ca9b69772f875ae0d1cef1977ff8c16234d" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "e9711ca9b69772f875ae0d1cef1977ff8c16234d" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "e9711ca9b69772f875ae0d1cef1977ff8c16234d" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "e9711ca9b69772f875ae0d1cef1977ff8c16234d" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "e9711ca9b69772f875ae0d1cef1977ff8c16234d" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 8
+
+[profile.dev]
+opt-level = 0
+

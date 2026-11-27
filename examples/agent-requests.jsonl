@@ -1,0 +1,6 @@
+{"id":1,"method":"engine.commands"}
+{"id":2,"method":"graph.demo"}
+{"id":3,"method":"document.inspect"}
+{"id":4,"method":"render.pixel","params":{"output":5,"width":4,"height":4,"x":1,"y":1}}
+{"id":5,"method":"render.inspect","params":{"output":5,"width":4,"height":4}}
+{"id":6,"method":"graph.export"}

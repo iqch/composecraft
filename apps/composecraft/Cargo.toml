@@ -1,0 +1,32 @@
+[package]
+name = "composecraft"
+default-run = "composecraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["gui", "python"]
+gui = ["dep:eframe", "dep:egui", "dep:egui_extras", "dep:image", "dep:rfd", "dep:composition-node-ofx"]
+python = ["dep:pyo3"]
+
+[dependencies]
+composition-core.workspace = true
+composition-node-api.workspace = true
+composecraft-runtime.workspace = true
+composition-engine.workspace = true
+composition-node-registry.workspace = true
+composition-node-ofx = { workspace = true, optional = true }
+composecraft-automation.workspace = true
+composecraft-composition = { path = "../../crates/composecraft-composition" }
+serde_json.workspace = true
+serde.workspace = true
+rfd = { version = "0.15", optional = true }
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland", "clipboard"], optional = true }
+egui = { version = "0.37", default-features = false, features = ["default_fonts"], optional = true }
+egui_extras = { version = "0.37", default-features = false, features = ["file", "image", "svg"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+pyo3 = { version = "0.27.2", features = ["auto-initialize"], optional = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1.12"

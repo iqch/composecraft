@@ -1,0 +1,9 @@
+/target/
+*.pdb
+*.zip
+*.log
+/.delta/
+/.turns/
+/.versions/
+/scripts/
+*.cmd

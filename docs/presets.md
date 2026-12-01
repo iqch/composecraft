@@ -4,8 +4,8 @@ Preset data is managed by `composecraft-automation::Controller`, and the same co
 
 ## Search and storage
 
-- `COMPOSECRAFT_HOME` identifies the application directory containing `assets`. If unset, the application searches ancestors of the running executable for an `assets` directory. For compatibility, `CC_HOME` is also recognized.
-- `COMPOSECRAFT_ASSETS` is a semicolon-separated list of additional asset roots, in search order; `CC_ASSETS` remains a compatibility alias. Icons are looked up in each root's `icons` subdirectory, SVG before PNG.
+- `COMPOSECRAFT_HOME` identifies the application directory containing `assets`. If unset, the application searches ancestors of the running executable for an `assets` directory. `CC_HOME` is no longer recognized.
+- `<COMPOSECRAFT_HOME>/assets` is the primary application asset root. `COMPOSECRAFT_ASSETS` is a semicolon-separated list of additional roots, searched afterwards in order; `CC_ASSETS` is no longer recognized. Icons are looked up in each root's `icons` subdirectory, SVG before PNG.
 - Presets are searched in this order: the user's **Documents/.composecraft/presets**, the application's **COMPOSECRAFT_HOME/assets/presets**, then additional roots' **presets** directories. The `COMPOSECRAFT_DOCUMENTS` environment variable may override the user Documents folder for portable installations/tests.
 - Each node type has one JSON file; OFX types are distinguished by their full plug-in identifier. File names contain a stable slug and a hash to avoid collisions. Each file contains a version, node type and an array of named presets with parameter-value maps.
 - User presets are always written to the user's Documents folder, never into application assets. New presets are listed immediately after saving. `Rescan presets` rereads all configured paths.

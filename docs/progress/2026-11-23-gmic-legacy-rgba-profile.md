@@ -6,7 +6,7 @@
 
 ## Source comparison
 
-The original `natron-02.zip` native host advertised only RGBA float32, had `SupportsTiles=0`, called `Render` with an entire frame, and did not call `GetClipPreferences`. The R09.1 host advertises RGBA/RGB/Alpha, supports tiles and invokes `GetClipPreferences` in output extent, input ROI and render calls. Accepting an unadvertised Alpha request in R09 introduced an output-buffer mismatch risk; the subsequent R09.1 guard protected memory but prevented G'MIC rendering.
+The original the earlier source archive native host advertised only RGBA float32, had `SupportsTiles=0`, called `Render` with an entire frame, and did not call `GetClipPreferences`. The R09.1 host advertises RGBA/RGB/Alpha, supports tiles and invokes `GetClipPreferences` in output extent, input ROI and render calls. Accepting an unadvertised Alpha request in R09 introduced an output-buffer mismatch risk; the subsequent R09.1 guard protected memory but prevented G'MIC rendering.
 
 ## Implementation
 

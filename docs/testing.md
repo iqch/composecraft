@@ -28,7 +28,7 @@ The operator compiles and tests source patches locally on Windows. A coding agen
 3. Confirm no missing panel regions at the default window size and at the minimum window size.
 4. Select and drag nodes; connect output to inputs; verify invalid cycles are rejected.
 5. Change Solid/Exposure and confirm viewer refresh; reset and import graph JSON.
-6. Open/close Python console; execute expressions, errors and `natron.execute` calls.
+6. Open/close Python console; execute expressions, errors and `legacy execute entry point` calls.
 7. Verify startup script is discovered once, and no separate Qt loop starts.
 8. Check console handling of non-ASCII text and exceptions.
 

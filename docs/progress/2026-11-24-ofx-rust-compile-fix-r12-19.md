@@ -2,10 +2,10 @@
 
 ## Windows compiler evidence
 
-The operator ran the R12.18 release build on 2026-11-24 and reported three Rust compiler errors in `natron-rust`:
+The operator ran the R12.18 release build on 2026-11-24 and reported three Rust compiler errors in `earlier editor application`:
 
-- E0277, `apps/natron-rust/src/ofx_layout.rs:118`: the generic `id: impl Hash` passed to the pinned egui `ComboBox::from_id_salt` did not also implement `Debug`, which is required by `AsIdSalt`.
-- E0308, `apps/natron-rust/src/gui.rs:1867` and `1870`: `composition_core::ofx_hidden_parameters` returns `BTreeSet<String>`, but `ofx_group_rows` expected `HashSet<String>`.
+- E0277, `apps/earlier editor application/src/ofx_layout.rs:118`: the generic `id: impl Hash` passed to the pinned egui `ComboBox::from_id_salt` did not also implement `Debug`, which is required by `AsIdSalt`.
+- E0308, `apps/earlier editor application/src/gui.rs:1867` and `1870`: `composition_core::ofx_hidden_parameters` returns `BTreeSet<String>`, but `ofx_group_rows` expected `HashSet<String>`.
 
 ## Corrections
 

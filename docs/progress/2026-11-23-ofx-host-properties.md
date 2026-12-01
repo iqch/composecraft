@@ -4,7 +4,7 @@
 
 Windows user reports `eu.cimg.Inpaint` creation failing during `OfxActionLoad` with `kOfxStatErrMissingHostFeature` (status 4). The diagnostic also lists the last suite requested but not offered: `OfxVegasKeyframeSuite v1`.
 
-## Evidence from the supplied Natron 2.6 sources
+## Evidence from the supplied archived reference release sources
 
 - `libs/OpenFX/HostSupport/src/ofxhImageEffect.cpp`, around lines 4972–4979, has the Vegas keyframe suite branch disabled with `#if 0`.
 - `libs/OpenFX/Support/Library/ofxsImageEffect.cpp`, around line 4742, requests the same suite as optional during `loadAction`.
@@ -23,4 +23,4 @@ The error message explicitly says that the last unavailable suite request may ha
 
 A native fixture imitates required host-property checks from the supplied OpenFX Support library and makes an optional query for Vegas Keyframe. The pre-patch host fails this fixture; the updated host passes, without implementing the optional suite. Seven existing native OFX tests also pass under GCC with AddressSanitizer and UndefinedBehaviorSanitizer. Rust compilation and loading `CImg.ofx` on Windows have not been performed in the authoring environment.
 
-On Windows, build with `scripts\build\build.cmd check` and `scripts\build\build.cmd test`, then use `Inspect` or `Add` on `eu.cimg.Inpaint`. If loading still fails, preserve its new full error report: another missing extension or plugin-specific check may remain, and the real plugin binary is not part of the supplied Natron 2.6 source archive.
+On Windows, build with `scripts\build\build.cmd check` and `scripts\build\build.cmd test`, then use `Inspect` or `Add` on `eu.cimg.Inpaint`. If loading still fails, preserve its new full error report: another missing extension or plugin-specific check may remain, and the real plugin binary is not part of the supplied archived reference release source archive.

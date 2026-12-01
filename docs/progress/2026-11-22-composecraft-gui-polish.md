@@ -14,11 +14,11 @@ This source update addresses the operator's GUI and console feedback after the R
 
 ## Files
 
-- `apps/natron-rust/src/gui.rs`
-- `apps/natron-rust/src/diagnostics.rs`
-- `apps/natron-rust/src/console_ansi.rs`
-- `apps/natron-rust/src/recent_projects.rs`
-- `crates/natron-automation/src/lib.rs`
+- the earlier GUI source file
+- the earlier diagnostic source file
+- `apps/earlier editor application/src/console_ansi.rs`
+- `apps/earlier editor application/src/recent_projects.rs`
+- `crates/former automation crate/src/lib.rs`
 
 ## Checks
 

@@ -6,11 +6,11 @@ The floating Diagnostics window expanded after being manually resized because OF
 
 ## Change
 
-Diagnostics lines are now monospace RichText labels with explicit wrapping. Existing vertical scrolling, automatic scroll-to-bottom, logging, controls, and window dimensions are preserved. No source or binary of Natron or an OFX plugin was modified.
+Diagnostics lines are now monospace RichText labels with explicit wrapping. Existing vertical scrolling, automatic scroll-to-bottom, logging, controls, and window dimensions are preserved. No source or binary of ComposeCraft or an OFX plugin was modified.
 
 ## OFX follow-up evidence
 
-Arena Swirl source (`Magick/Swirl/Swirl.cpp`) calls `Magick::Image::swirl` through `MagickPluginHelper`. The helper requests Source and Output images as float RGBA and checks bounds, render scale and field. The reported final `OfxImageEffectPropRenderPlanes` read is optional in Natron OpenFX Support: `inArgs.propGetDimension(..., false)`. The status-4 error cannot therefore be attributed to that read alone. No speculative RenderPlanes workaround was added.
+Arena Swirl source (`Magick/Swirl/Swirl.cpp`) calls `Magick::Image::swirl` through `MagickPluginHelper`. The helper requests Source and Output images as float RGBA and checks bounds, render scale and field. The reported final `OfxImageEffectPropRenderPlanes` read is optional in reference editor OpenFX Support: `inArgs.propGetDimension(..., false)`. The status-4 error cannot therefore be attributed to that read alone. No speculative RenderPlanes workaround was added.
 
 ## Verification
 

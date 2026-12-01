@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 pub mod remoting;
+pub mod objects;
 pub mod assets;
+mod graph_clipboard;
 pub mod presets;
 pub mod application_settings;
 use composecraft_runtime::io_pipeline;
@@ -10,7 +12,7 @@ use image::ImageFormat;
 use composition_core::{BoundaryMode, Frame, Graph, NodeId, NodeOp, PreparedGraph};
 use composition_core::{OutputPort, ReferenceOrigin};
 
-use serde::Serialize;
+use serde::{Serialize, Deserialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -84,6 +86,21 @@ struct ActiveWritePreview {
     task: Option<PreviewTask>,
 }
 
+
+/// Host-neutral transient value transfer. The graph remains the authoritative
+/// durable document. Entries are snapshots, not a second animation store.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TweakRecord {
+    pub scope: Vec<NodeId>,
+    pub node: NodeId,
+    pub node_name: String,
+    pub parameter: String,
+    pub binding: String,
+    pub frame: i32,
+    pub time: f64,
+    pub value: Value,
+}
+
 pub struct Controller {
     graph: Graph,
     settings: ProjectSettings,
@@ -103,6 +120,10 @@ pub struct Controller {
     preview_revision: Arc<AtomicU64>,
     writer_render_gate: Arc<Mutex<()>>,
     render_workers: usize,
+    tweaks: Vec<TweakRecord>,
+    tweak_generation: u64,
+    tweak_operation: String,
+    tweak_last_event: Vec<TweakRecord>,
 }
 
 impl Default for Controller {
@@ -112,11 +133,12 @@ impl Default for Controller {
         let ui_state = json!({});
         let saved_fingerprint = serde_json::to_string(&json!({ "graph": graph, "settings": settings, "ui": ui_state })).unwrap_or_default();
         let saved_content_fingerprint = serde_json::to_string(&json!({ "graph": graph, "settings": settings })).unwrap_or_default();
-        Self { graph, settings, ui_state, queue: Arc::new(Mutex::new(RenderQueue::default())), revision: 0, render_revision: 0, undo_stack: Vec::new(), redo_stack: Vec::new(), last_history_action: None, last_history_time: None, saved_fingerprint, saved_content_fingerprint, clean_new_scene_content: None, composition_nodes: None, write_preview: Arc::new(Mutex::new(None)), preview_revision: Arc::new(AtomicU64::new(0)), writer_render_gate: Arc::new(Mutex::new(())), render_workers: default_render_workers() }
+        Self { graph, settings, ui_state, queue: Arc::new(Mutex::new(RenderQueue::default())), revision: 0, render_revision: 0, undo_stack: Vec::new(), redo_stack: Vec::new(), last_history_action: None, last_history_time: None, saved_fingerprint, saved_content_fingerprint, clean_new_scene_content: None, composition_nodes: None, write_preview: Arc::new(Mutex::new(None)), preview_revision: Arc::new(AtomicU64::new(0)), writer_render_gate: Arc::new(Mutex::new(())), render_workers: default_render_workers(), tweaks: Vec::new(), tweak_generation: 0, tweak_operation: "clear".into(), tweak_last_event: Vec::new() }
     }
 }
 
 fn dependency_key_for(graph: &Graph, settings: &ProjectSettings, output: NodeId) -> String {
+        if graph.has_bindings() { return serde_json::to_string(&(graph, settings, output)).unwrap_or_default(); }
         let mut pending = vec![output];
         let mut visited = HashSet::new();
         let mut nodes = Vec::new();
@@ -201,6 +223,86 @@ pub fn display_prepared_viewer(executor: &PacketExecutor, graph: &Graph, node: N
 impl Controller {
     pub fn new() -> Self {
         Self::default()
+    }
+
+
+    /// Export a complete, versioned preview/commit/clear event for a remote host.
+    /// Consumers must deduplicate by generation and must not save previews.
+    pub fn tweak_batch(&self) -> Value {
+        json!({"version":1, "generation":self.tweak_generation, "operation":self.tweak_operation,
+            "document_revision":self.revision, "entries":self.tweak_last_event})
+    }
+
+    pub fn has_pending_tweaks(&self) -> bool { !self.tweaks.is_empty() }
+
+    pub fn preview_graph(&self, frame: i32) -> Result<Graph, String> {
+        let mut graph = self.graph.clone();
+        for tweak in &self.tweaks {
+            if tweak.frame != frame { continue; }
+            if tweak.scope.is_empty() {
+                graph = graph.preview_bound_tweak(tweak.node, &tweak.parameter, &tweak.value, frame)?;
+            } else {
+                let scoped = graph.scoped(&tweak.scope).map_err(|error| error.to_string())?;
+                let scoped = scoped.preview_bound_tweak(tweak.node, &tweak.parameter, &tweak.value, frame)?;
+                graph.update_container(&tweak.scope, scoped).map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(graph)
+    }
+
+    fn bump_tweak_event(&mut self, operation: &str, entries: Vec<TweakRecord>) {
+        self.tweak_generation = self.tweak_generation.wrapping_add(1);
+        self.tweak_operation = operation.into();
+        self.tweak_last_event = entries;
+        self.render_revision = self.render_revision.wrapping_add(1);
+        self.preview_revision.fetch_add(1, Ordering::AcqRel);
+        self.cancel_writer_preview();
+    }
+
+    fn preview_tweak(&mut self, params: &Value) -> Result<Value, String> {
+        let scope: Vec<NodeId> = match params.get("scope") { Some(path) => serde_json::from_value(path.clone()).map_err(|error| error.to_string())?, None => Vec::new() };
+        let node = id_param(params, "id")?;
+        let parameter = string_param(params, "name")?.to_owned();
+        let value = params.get("value").cloned().ok_or("tweak value is required")?;
+        let frame = params.get("frame").and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok()).ok_or("tweak frame must be i32")?;
+        let time = params.get("time").and_then(Value::as_f64).filter(|t| t.is_finite()).ok_or("tweak time must be finite")?;
+        let source = if scope.is_empty() { self.graph.clone() } else { self.graph.scoped(&scope).map_err(|error| error.to_string())? };
+        source.preview_bound_tweak(node, &parameter, &value, frame)?;
+        let target = source.node(node).ok_or("tweak node is missing")?;
+        let binding = target.bindings.get(&parameter).ok_or("tweak target is not bound")?.clone();
+        let record = TweakRecord { scope, node, node_name: target.name.clone(), parameter, binding, frame, time, value };
+        self.tweaks.retain(|item| !(item.scope == record.scope && item.node == record.node && item.parameter == record.parameter));
+        self.tweaks.push(record);
+        self.bump_tweak_event("preview", self.tweaks.clone());
+        Ok(self.tweak_batch())
+    }
+
+    fn commit_tweaks(&mut self) -> Result<Value, String> {
+        if self.tweaks.is_empty() { return Ok(json!({"written":0})); }
+        let mut next = self.graph.clone();
+        let mut written = 0;
+        for tweak in &self.tweaks {
+            if tweak.scope.is_empty() {
+                written += next.key_bound_parameter(tweak.node, &tweak.parameter, &tweak.value, tweak.time)?;
+            } else {
+                let mut scoped = next.scoped(&tweak.scope).map_err(|error| error.to_string())?;
+                written += scoped.key_bound_parameter(tweak.node, &tweak.parameter, &tweak.value, tweak.time)?;
+                next.update_container(&tweak.scope, scoped).map_err(|error| error.to_string())?;
+            }
+        }
+        next.validate().map_err(|error| error.to_string())?;
+        self.graph = next;
+        let changes = std::mem::take(&mut self.tweaks);
+        self.bump_tweak_event("commit", changes);
+        Ok(json!({"written":written, "generation":self.tweak_generation}))
+    }
+
+    fn clear_tweaks(&mut self) -> Value {
+        if !self.tweaks.is_empty() || self.tweak_operation != "clear" {
+            self.tweaks.clear();
+            self.bump_tweak_event("clear", Vec::new());
+        }
+        self.tweak_batch()
     }
 
     pub fn render_workers(&self) -> usize { self.render_workers }
@@ -555,6 +657,10 @@ impl Controller {
     }
 
     pub fn execute(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        if method == "tweak.export" { return Ok(self.tweak_batch()); }
+        if method == "tweak.preview" { return self.preview_tweak(params); }
+        if method == "tweak.clear" { return Ok(self.clear_tweaks()); }
+        if method.starts_with("object.") { return objects::call(self, method, params); }
         if let Some((reader, writer)) = self.composition_nodes {
             if matches!(method, "project.new" | "project.load" | "graph.reset" | "graph.demo" | "graph.import") {
                 return Err("Protected PhotoCraft Composition cannot replace the entire graph".into());
@@ -564,6 +670,9 @@ impl Controller {
             }
             if method == "graph.disconnect" && params.get("to").and_then(Value::as_u64) == Some(writer) && params.get("input").and_then(Value::as_u64) == Some(0) {
                 return Err("PhotoCraft Writer must remain connected; reconnect it instead".into());
+            }
+            if method == "graph.remove_many" && params.get("ids").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|id| id.as_u64().is_some_and(|id| id == reader || id == writer))) {
+                return Err("PhotoCraft Reader and Writer are protected from removal".into());
             }
         }
         if method == "project.ui.sync" {
@@ -582,6 +691,7 @@ impl Controller {
             let current = self.document_snapshot();
             self.redo_stack.push(current);
             self.restore_snapshot(previous);
+            self.clear_tweaks();
             self.last_history_action = None;
             return Ok(json!({ "ok": true }));
         }
@@ -590,11 +700,12 @@ impl Controller {
             let current = self.document_snapshot();
             self.undo_stack.push(current);
             self.restore_snapshot(next);
+            self.clear_tweaks();
             self.last_history_action = None;
             return Ok(json!({ "ok": true }));
         }
         let track_ui = method == "project.ui.set" && self.ui_state.as_object().is_some_and(|fields| !fields.is_empty());
-        let mutating = matches!(method, "graph.scope.execute" | "project.new" | "project.load" | "project.configure" | "project.reference.import" | "project.reference.refresh" | "ofx.add" | "ofx.parameter.set" | "node.parameter.set" | "node.keyframe.set" | "preset.apply") || track_ui || method.starts_with("graph.") && method != "graph.export";
+        let mutating = matches!(method, "graph.scope.execute" | "project.new" | "project.load" | "project.configure" | "project.reference.import" | "project.reference.refresh" | "ofx.add" | "ofx.parameter.set" | "node.parameter.set" | "node.keyframe.set" | "preset.apply" | "tweak.commit") || track_ui || method.starts_with("graph.") && method != "graph.export";
         if method == "project.ui.set" && params == &self.ui_state { return Ok(json!({ "ok": true })); }
         let before = mutating.then(|| self.document_snapshot());
         let render_before_command = self.render_revision;
@@ -631,7 +742,7 @@ impl Controller {
                     self.last_history_action = Some(history_key);
                     self.last_history_time = Some(now);
                     self.revision = self.revision.wrapping_add(1);
-                    if !layout_only && !matches!(method, "project.ui.set" | "graph.rename" | "graph.style") {
+                    if !layout_only && (!matches!(method, "project.ui.set" | "graph.rename" | "graph.style") || method == "graph.rename" && self.graph.has_bindings()) {
                         self.render_revision = self.render_revision.wrapping_add(1);
                     }
                 }
@@ -641,6 +752,7 @@ impl Controller {
             let preview_is_stale = self.write_preview.lock().ok().and_then(|active| active.as_ref().map(|preview| preview.dependency_key != self.output_dependency_key(preview.writer))).unwrap_or(false);
             if preview_is_stale { self.cancel_writer_preview(); }
         }
+        if result.is_ok() && matches!(method, "project.load" | "project.new" | "graph.reset" | "graph.import" | "graph.remove" | "graph.remove_many" | "graph.paste" | "graph.replace" | "graph.binding.set") { self.clear_tweaks(); }
         if result.is_ok() && matches!(method, "project.save" | "project.load" | "project.new") {
             self.saved_fingerprint = self.fingerprint();
             self.saved_content_fingerprint = self.content_fingerprint();
@@ -686,8 +798,8 @@ impl Controller {
                 Ok(json!({ "ok": true, "inputs": inputs, "outputs": outputs }))
             }
             "engine.commands" => Ok(json!({ "commands": [
-                "engine.commands", "engine.execute", "document.inspect", "project.settings", "project.configure", "project.new", "project.save", "project.load", "project.undo", "project.redo", "project.history", "project.is_dirty", "project.reference.import", "project.reference.refresh",
-                "graph.scope.snapshot", "graph.scope.execute", "graph.container.resize", "graph.reset", "graph.demo", "graph.add", "graph.add_after", "graph.remove", "graph.set_op", "graph.rename",
+                "engine.commands", "engine.execute", "object.document", "object.node", "object.node.set", "document.inspect", "project.settings", "project.configure", "project.new", "project.save", "project.load", "project.undo", "project.redo", "project.history", "project.is_dirty", "project.reference.import", "project.reference.refresh",
+                "tweak.preview", "tweak.export", "tweak.clear", "tweak.commit", "graph.context.set", "graph.binding.set", "graph.curve.keys.set", "graph.scope.snapshot", "graph.scope.execute", "graph.container.resize", "graph.reset", "graph.demo", "graph.add", "graph.add_after", "graph.remove", "graph.remove_many", "graph.paste", "graph.set_op", "graph.rename",
                 "ofx.scan", "ofx.describe", "ofx.add", "ofx.parameter.set", "node.parameter.set", "node.keyframe.set", "preset.list", "preset.suggest", "preset.save", "preset.apply", "graph.connect", "graph.disconnect", "graph.splice", "graph.insert_after", "graph.detach", "graph.style", "graph.bypass", "graph.duplicate", "graph.replace", "graph.outputs.set", "graph.export", "graph.import", "project.ui.get", "project.ui.set",
                 "render.pixel", "render.inspect", "render.enqueue", "render.jobs", "render.start", "render.execute", "render.remove", "render.retry", "render.pause", "render.resume", "render.clear_completed"
             ] })),
@@ -773,6 +885,24 @@ impl Controller {
                 self.graph.replace_parameter_state(updated).map_err(|error| error.to_string())?;
                 Ok(json!({ "applied": applied, "frame": frame }))
             }
+            "graph.context.set" => {
+                let fields: composition_core::ContextFields = serde_json::from_value(params.get("fields").cloned().ok_or("context fields required")?).map_err(|e| e.to_string())?;
+                self.graph.set_context_fields(fields).map_err(|e| e.to_string())?;
+                Ok(json!({"ok":true}))
+            }
+            "tweak.commit" => self.commit_tweaks(),
+            "graph.curve.keys.set" => {
+                let id = id_param(params, "id")?;
+                let parameter = string_param(params, "name")?;
+                let value = params.get("value").ok_or("curve key requires a value")?;
+                let time = params.get("time").and_then(Value::as_f64).ok_or("curve key requires a finite time")?;
+                let written = self.graph.key_bound_parameter(id, parameter, value, time)?;
+                Ok(json!({ "written": written, "time": time }))
+            }
+            "graph.binding.set" => {
+                self.graph.set_binding(id_param(params,"id")?, string_param(params,"name")?, string_param(params,"binding")?).map_err(|e| e.to_string())?;
+                Ok(json!({"ok":true}))
+            }
             "node.parameter.set" | "ofx.parameter.set" => {
                 let id = id_param(params, "id")?;
                 let key = string_param(params, "name")?;
@@ -782,7 +912,8 @@ impl Controller {
                 if method == "ofx.parameter.set" && !matches!(node.op, NodeOp::Ofx { .. }) { return Err("selected node is not OpenFX".into()); }
                 if !node.parameter_values_at(frame).contains_key(key) { return Err(format!("unknown parameter {key}")); }
                 let values = std::collections::BTreeMap::from([(key.to_owned(), value)]);
-                let updated = node.with_preset_values(&values, frame)?;
+                let mut updated = node.with_preset_values(&values, frame)?;
+                if params.get("clear_binding").and_then(Value::as_bool).unwrap_or(false) { updated.bindings.remove(key); }
                 self.graph.replace_parameter_state(updated).map_err(|error| error.to_string())?;
                 Ok(json!({ "ok": true }))
             }
@@ -909,6 +1040,16 @@ impl Controller {
                 Ok(json!({ "ok": true }))
             }
             "graph.remove" => { self.graph.remove(id_param(params, "id")?).map_err(|e| e.to_string())?; Ok(json!({ "ok": true })) }
+            "graph.remove_many" => {
+                let ids: Vec<NodeId> = serde_json::from_value(params.get("ids").cloned().ok_or("required field: ids")?).map_err(|error| error.to_string())?;
+                graph_clipboard::remove_nodes(&mut self.graph, &ids)?;
+                Ok(json!({ "ok": true, "removed": ids.len() }))
+            }
+            "graph.paste" => {
+                let nodes: Vec<composition_core::Node> = serde_json::from_value(params.get("nodes").cloned().ok_or("required field: nodes")?).map_err(|error| error.to_string())?;
+                let mapping = graph_clipboard::paste_nodes(&mut self.graph, &nodes)?;
+                Ok(json!({ "ids": mapping.iter().map(|(_, id)| *id).collect::<Vec<_>>(), "mapping": mapping.iter().map(|(old, new)| json!({ "old": old, "new": new })).collect::<Vec<_>>() }))
+            }
             "graph.connect" => {
                 self.graph.connect_output(id_param(params, "from")?, params.get("output").and_then(Value::as_u64).unwrap_or(0) as usize, id_param(params, "to")?, index_param(params, "input")?).map_err(|e| e.to_string())?;
                 Ok(json!({ "ok": true }))
@@ -925,6 +1066,7 @@ impl Controller {
                     if let Some(from) = upstream { self.graph.connect_output(*from, original.input_outputs.get(index).copied().unwrap_or(0), id, index).map_err(|e| e.to_string())?; }
                 }
                 self.graph.set_outputs(id, original.outputs).map_err(|error| error.to_string())?;
+                for (parameter, binding) in original.bindings { self.graph.set_binding(id, &parameter, &binding).map_err(|error| error.to_string())?; }
                 self.graph.set_disabled(id, original_disabled).map_err(|error| error.to_string())?;
                 if let Some(ui_state) = self.ui_state.as_object_mut() {
                     for key in ["ports", "positions"] {
@@ -1199,6 +1341,51 @@ fn run_queue(graph: Graph, settings: ProjectSettings, queue: Arc<Mutex<RenderQue
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tweak_preview_commit_and_clear_are_host_transport_events() {
+        let mut controller = Controller::new();
+        let curve = controller.graph.add(NodeOp::AnimCurve { time: 0.0, splines: vec![composition_core::AnimSpline::default()] }, "Curve").unwrap();
+        let destination = controller.graph.add(NodeOp::Exposure { stops: 0.0 }, "Exposure").unwrap();
+        controller.graph.set_binding(destination, "stops", "Curve.value").unwrap();
+        let stored = serde_json::to_string(controller.graph()).unwrap();
+        let before = controller.is_dirty();
+        let message = controller.execute("tweak.preview", &json!({"id":destination,"name":"stops","value":2.5,"frame":12,"time":12.0})).unwrap();
+        assert_eq!(message["operation"], "preview");
+        assert_eq!(message["entries"][0]["node_name"], "Exposure");
+        assert_eq!(message["entries"][0]["binding"], "Curve.value");
+        assert_eq!(serde_json::to_string(controller.graph()).unwrap(), stored);
+        assert_eq!(controller.is_dirty(), before);
+        let preview = controller.preview_graph(12).unwrap();
+        assert!(matches!(preview.node(destination).unwrap().op, NodeOp::Exposure { stops } if stops == 2.5));
+        assert!(matches!(controller.graph().node(destination).unwrap().op, NodeOp::Exposure { stops } if stops == 0.0));
+        let saved = controller.execute("tweak.commit", &Value::Null).unwrap();
+        assert_eq!(saved["written"], 1);
+        assert_eq!(controller.tweak_batch()["operation"], "commit");
+        assert!(!controller.has_pending_tweaks());
+        let NodeOp::AnimCurve { splines, .. } = &controller.graph().node(curve).unwrap().op else { panic!("source curve missing"); };
+        assert_eq!(splines[0].evaluate(12.0), 2.5);
+        controller.execute("tweak.clear", &Value::Null).unwrap();
+        assert_eq!(controller.tweak_batch()["operation"], "clear");
+        assert_eq!(controller.tweak_batch()["entries"].as_array().unwrap().len(), 0);
+        controller.execute("project.undo", &Value::Null).unwrap();
+        assert_eq!(serde_json::to_string(controller.graph()).unwrap(), stored);
+    }
+
+    #[test]
+    fn tweak_key_failure_does_not_persist_destination_or_source() {
+        let mut controller = Controller::new();
+        let source = controller.graph.add(NodeOp::Background { rgba: [0.0; 4], width: 4, height: 4 }, "Not a Curve").unwrap();
+        let dst = controller.graph.add(NodeOp::Exposure { stops: 0.0 }, "Exposure").unwrap();
+        controller.graph.set_binding(dst, "stops", "Not a Curve.rgba").unwrap();
+        let before = serde_json::to_string(controller.graph()).unwrap();
+        controller.execute("tweak.preview", &json!({"id":dst,"name":"stops","value":1.25,"frame":2,"time":2.0})).unwrap();
+        assert!(controller.execute("tweak.commit", &Value::Null).is_err());
+        assert!(controller.has_pending_tweaks());
+        assert_eq!(serde_json::to_string(controller.graph()).unwrap(), before);
+        assert!(controller.graph().node(source).is_some());
+    }
+
 
     #[test]
     fn ofx_control_layout_changes_do_not_invalidate_raster() {

@@ -6,7 +6,7 @@ Built on `CC-OFX-SEQUENCE-CONTRACT-R12.6`. Supports a user-authored `"color"` en
 
 ## Image effect compatibility
 
-Arena Swirl reaches native Render with a valid RGBA input but reports `kOfxStatErrMissingHostFeature`. The Windows error last mentioned `OfxImageEffectPropRenderQuality`; this is a Vegas extension that is optional in the OpenFX Support implementation and is not proof of the cause. Natron 2.6 supplies it as an empty string and `OfxImageEffectPropRenderQualityDraft` as integer 0. ComposeCraft now supplies those conventional values to Render and declares draft support as disabled. It does not advertise draft rendering, fabricate a suite, or change the G'MIC full-frame compatibility mode. A native fixture verifies the Render quality argument values.
+Arena Swirl reaches native Render with a valid RGBA input but reports `kOfxStatErrMissingHostFeature`. The Windows error last mentioned `OfxImageEffectPropRenderQuality`; this is a Vegas extension that is optional in the OpenFX Support implementation and is not proof of the cause. archived reference release supplies it as an empty string and `OfxImageEffectPropRenderQualityDraft` as integer 0. ComposeCraft now supplies those conventional values to Render and declares draft support as disabled. It does not advertise draft rendering, fabricate a suite, or change the G'MIC full-frame compatibility mode. A native fixture verifies the Render quality argument values.
 
 ## Verification
 

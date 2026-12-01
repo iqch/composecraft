@@ -1,8 +1,8 @@
-# Каталог нод оригинального Natron
+# Исторический каталог внешних OpenFX-нод
 
-Источник: документация оригинального Natron 2.6 из предоставленного архива, 572 описания плагинов.
+В этом справочнике сохранён архивный перечень из 572 идентификаторов и описаний сторонних плагинов, использованный при раннем проектировании. Это **не** список установленных, поддерживаемых или реализованных функций ComposeCraft.
 
-Каталог показывает, какие плагины описаны в комплекте исходников Natron. Наличие записи не означает, что этот модуль установлен, совместим или реализован в ComposeCraft.
+Актуальные доступные эффекты определяются при сканировании установленных OpenFX-плагинов; собственные процессоры определяются реестром Craft Compositor. Исторические идентификаторы приведены только для справки.
 
 На текущем этапе вычисляются только Read, Write, Background, Solid, Exposure, Invert, Grade, ColorCorrect, Merge, Over, Viewer, Output и ImageInput. Нереализованные элементы доступны для ознакомления в каталоге GUI, но не создаются как рабочие ноды.
 
@@ -418,20 +418,20 @@
 | G'MIC | G’MIC Whirls | `eu.gmic.Whirls` |
 | G'MIC | G’MIC Wind | `eu.gmic.Wind` |
 | G'MIC | G’MIC Zoom | `eu.gmic.Zoom` |
-| Natron | Backdrop | `fr.inria.built-in.BackDrop` |
-| Natron | DiskCache | `fr.inria.built-in.DiskCache` |
-| Natron | Dot | `fr.inria.built-in.Dot` |
-| Natron | Group | `fr.inria.built-in.Group` |
-| Natron | Input | `fr.inria.built-in.Input` |
-| Natron | JoinViews | `fr.inria.built-in.JoinViews` |
-| Natron | OneView | `fr.inria.built-in.OneView` |
-| Natron | Output | `fr.inria.built-in.Output` |
-| Natron | Precomp | `fr.inria.built-in.Precomp` |
-| Natron | Read | `fr.inria.built-in.Read` |
-| Natron | Roto | `fr.inria.built-in.Roto` |
-| Natron | RotoPaint | `fr.inria.built-in.RotoPaint` |
-| Natron | Tracker | `fr.inria.built-in.Tracker` |
-| Natron | Write | `fr.inria.built-in.Write` |
+| Legacy built-in | Backdrop | `fr.inria.built-in.BackDrop` |
+| Legacy built-in | DiskCache | `fr.inria.built-in.DiskCache` |
+| Legacy built-in | Dot | `fr.inria.built-in.Dot` |
+| Legacy built-in | Group | `fr.inria.built-in.Group` |
+| Legacy built-in | Input | `fr.inria.built-in.Input` |
+| Legacy built-in | JoinViews | `fr.inria.built-in.JoinViews` |
+| Legacy built-in | OneView | `fr.inria.built-in.OneView` |
+| Legacy built-in | Output | `fr.inria.built-in.Output` |
+| Legacy built-in | Precomp | `fr.inria.built-in.Precomp` |
+| Legacy built-in | Read | `fr.inria.built-in.Read` |
+| Legacy built-in | Roto | `fr.inria.built-in.Roto` |
+| Legacy built-in | RotoPaint | `fr.inria.built-in.RotoPaint` |
+| Legacy built-in | Tracker | `fr.inria.built-in.Tracker` |
+| Legacy built-in | Write | `fr.inria.built-in.Write` |
 | OpenFX | Absminus | `net.sf.openfx.MergeDifference` |
 | OpenFX | Add | `net.sf.openfx.AddPlugin` |
 | OpenFX | AdjustRoD | `net.sf.openfx.AdjustRoDPlugin` |

@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
-pub const REVISION: &str = "CC-PARALLEL-RENDER-R12.57";
+pub const REVISION: &str = "CC-AUTOKEY-TWEAKS-R12.63";
 const LIMIT: usize = 2400;
 
 pub(crate) struct Diagnostics {

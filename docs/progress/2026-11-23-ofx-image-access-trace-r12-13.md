@@ -10,7 +10,7 @@ Reported sequence: Viewer requests the full 1920 × 1080 region at frame 1; inpu
 
 ## Analysis and scope
 
-Public Swirl sources in NatronGitHub/openfx-arena show the Source image is obtained and inspected before the Output image is obtained and the ImageMagick `swirl` function executes. The OFX C++ support library reads image properties while constructing a Source image wrapper, and might exit early if it detects a mismatch. The available Windows trace does not show which property read, if any, fails. The exact failure is still unknown.
+Public Swirl sources in external source repository/openfx-arena show the Source image is obtained and inspected before the Output image is obtained and the ImageMagick `swirl` function executes. The OFX C++ support library reads image properties while constructing a Source image wrapper, and might exit early if it detects a mismatch. The available Windows trace does not show which property read, if any, fails. The exact failure is still unknown.
 
 The internal frame is already RGBA float32. Altering bit depth, making up suite responses or reworking ImageMagick is not justified by this trace.
 

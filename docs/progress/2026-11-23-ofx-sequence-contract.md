@@ -6,7 +6,7 @@
 
 ## Verified cause in the host contract
 
-The supplied Natron 2.6 OpenFX Support library `libs/OpenFX/Support/Library/ofxsImageEffect.cpp` reads `kOfxPropIsInteractive` as a mandatory property in both sequence action handlers (`beginSequenceRenderAction` and `endSequenceRenderAction`). The previous native host did not provide this property in sequence arguments, so a plugin built with OpenFX Support could return `kOfxStatErrMissingHostFeature` from `OfxImageEffectActionBeginSequenceRender`, before pixel rendering begins.
+The supplied archived reference release OpenFX Support library `libs/OpenFX/Support/Library/ofxsImageEffect.cpp` reads `kOfxPropIsInteractive` as a mandatory property in both sequence action handlers (`beginSequenceRenderAction` and `endSequenceRenderAction`). The previous native host did not provide this property in sequence arguments, so a plugin built with OpenFX Support could return `kOfxStatErrMissingHostFeature` from `OfxImageEffectActionBeginSequenceRender`, before pixel rendering begins.
 
 The old native host reported both this failure and a real Render failure as `OFX render returned status N`, making the stage indistinguishable in Diagnostics.
 

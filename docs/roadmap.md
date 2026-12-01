@@ -38,7 +38,7 @@ A successful `build.cmd check`, `build.cmd test` and interactive `build.cmd run`
 
 1. Validate current source on the operator's Windows setup, correct the pinned-egui and Rust issues, and verify real PNG/JPEG→Grade/Merge→Write results.
 2. Implement typed file/session/socket FrameSource and FrameSink, plus authenticated bounded binary frame streams for external agents and PhotoCraft.
-3. Extend Natron UX compatibility, exact node knob defaults, original hotkeys, Viewer A/B, context menus, dockable panels and persistent node layout.
+3. Extend reference editor UX compatibility, exact node knob defaults, original hotkeys, Viewer A/B, context menus, dockable panels and persistent node layout.
 4. Add project format/time/range and improved asynchronous queue cancellation, progress events and render management.
 5. Implement explicitly authorized filesystem roots, per-command capabilities, remoting audit/security before allowing remote Read/Write and render execution.
 6. Expand color tools and format pipeline (OCIO, HDR, EXR) and implement GPU paths and plugin/OFX bridge after fidelity tests.

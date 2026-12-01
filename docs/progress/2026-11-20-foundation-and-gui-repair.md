@@ -6,7 +6,7 @@ The first code delivery established a Rust workspace with CLI/headless sample gr
 
 ## Shared architecture
 
-The next source delivery introduced application-neutral `compositor-core`, retained `natron-core` as a re-export, added a native egui GUI with node graph, viewer and timeline layout, and started embedded Python 3.14 integration via PyO3.
+The next source delivery introduced application-neutral `compositor-core`, retained the retired core crate as a re-export, added a native egui GUI with node graph, viewer and timeline layout, and started embedded Python 3.14 integration via PyO3.
 
 ## Operator build feedback
 

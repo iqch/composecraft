@@ -8,7 +8,7 @@
 ## Implementation
 
 - The window's `ViewportBuilder` receives embedded icon pixels decoded directly from the required `assets/icons/cc-icon.png`. No environment variable or external asset path is needed at runtime.
-- A multi-resolution `assets/icons/cc-icon.ico` is derived from that PNG and embedded in Windows executables by `apps/natron-rust/build.rs` using `winres`. This enables File Explorer, taskbar and shortcut icon display independent of the running egui window.
+- A multi-resolution `assets/icons/cc-icon.ico` is derived from that PNG and embedded in Windows executables by `apps/earlier editor application/build.rs` using `winres`. This enables File Explorer, taskbar and shortcut icon display independent of the running egui window.
 - The controller maintains a saved graph/settings fingerprint in addition to the complete document fingerprint. After a successful `project.load`, and only after the GUI finishes the first repaint/layout synchronization, `accept_loaded_layout_baseline()` accepts the newly serialized UI state if graph/settings still match the loaded document. It never accepts graph or settings edits as a consequence of layout synchronization.
 - The same initial-layout handling applies when loading a startup project or reverting to the saved project. Subsequent manual layout updates remain dirty, as do graph/parameter edits.
 - Regression test covers loading a saved graph, first passive UI synchronization, a later user UI edit, and a graph edit that cannot be silently accepted.

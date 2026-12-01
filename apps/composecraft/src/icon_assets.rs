@@ -84,7 +84,7 @@ impl IconAssets {
         loaded
     }
 
-    fn image(&self, name: &str, size: f32) -> Option<egui::Image<'static>> {
+    pub(crate) fn image(&self, name: &str, size: f32) -> Option<egui::Image<'static>> {
         let file = self.find(name)?;
         let bytes = self.image_bytes(&file)?;
         // Preserve .svg/.png in the URI: the egui image decoder uses the suffix

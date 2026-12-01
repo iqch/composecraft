@@ -8,7 +8,7 @@ The code formerly in `composecraft-render` now belongs to `crates/composition-en
 
 ## Architecture decision — 2026-11-21
 
-Natron's render engine is an independent Rust crate, `crates/composecraft-render`. This is a separate **Cargo library** but not yet a separate Git repository. A GUI process and a headless application consume the same crate; PhotoCraft will consume the same version when its Composition FX adapter is connected. No UI, Python interpreter, network listener, application command registry or filesystem policy belongs in `composecraft-render`.
+the reference implementation's render engine is an independent Rust crate, `crates/composecraft-render`. This is a separate **Cargo library** but not yet a separate Git repository. A GUI process and a headless application consume the same crate; PhotoCraft will consume the same version when its Composition FX adapter is connected. No UI, Python interpreter, network listener, application command registry or filesystem policy belongs in `composecraft-render`.
 
 `compositor-core` remains the reusable graph schema and elementary pixel evaluator. `composecraft-render` owns image region planning, scheduling, cancellation, progressive outputs and, in later iterations, tile caches and dependency scheduling. `composecraft-ofx` is the optional plugin execution adapter. The application's host layer owns document IO, path expansion, authorization, process lifetime and GUI-specific presentation. Eventually `composecraft-render` and `compositor-core` may be published together as a separate Git workspace; consumers should pin the same Git revision. No project restructuring is needed just to compile the library.
 
@@ -25,9 +25,9 @@ Natron's render engine is an independent Rust crate, `crates/composecraft-render
 
 ## Implemented first step
 
-`RenderOptions`, `RegionSource`, `FrameSources`, `RenderEngine`, `RenderStream`, `RenderStripe` and `RenderEvent` are implemented. The library processes existing pixel-local Rust nodes (Solid, Background, Invert, Exposure, Grade, ColorCorrect, Merge, pass-through/output and placeholders) and graph bypass. Unit tests compare striped output against the existing whole-frame renderer, verify stripe ordering, cancellation and the no-GUI entry point. The library is included in Natron's Cargo workspace.
+`RenderOptions`, `RegionSource`, `FrameSources`, `RenderEngine`, `RenderStream`, `RenderStripe` and `RenderEvent` are implemented. The library processes existing pixel-local Rust nodes (Solid, Background, Invert, Exposure, Grade, ColorCorrect, Merge, pass-through/output and placeholders) and graph bypass. Unit tests compare striped output against the existing whole-frame renderer, verify stripe ordering, cancellation and the no-GUI entry point. The library is included in the reference implementation's Cargo workspace.
 
-The first step is **not yet connected to Natron's GUI Viewer or Write queue**. Existing application paths still use their earlier whole-frame render entry points. Likewise, it has **not yet been linked into PhotoCraft**. The API is ready for those adapters, which must be integrated and tested before claiming that the product uses progressive rendering.
+The first step is **not yet connected to the reference implementation's GUI Viewer or Write queue**. Existing application paths still use their earlier whole-frame render entry points. Likewise, it has **not yet been linked into PhotoCraft**. The API is ready for those adapters, which must be integrated and tested before claiming that the product uses progressive rendering.
 
 ## Image-effect correctness and ROI expansion
 
@@ -45,16 +45,16 @@ Each PhotoCraft layer Composition effect stores versioned graph JSON. A session 
 
 A local authenticated session uses one unique Windows loopback TCP port or one unique Unix-domain socket per layer session. Session IDs, allowed methods, message length limits, allowed file roots and the expected peer identity are explicit. The remoting transport carries serialized graph operations and binary image regions with revision, frame, format, dimensions, stride, x/y and payload length. The protocol should use independently framed messages rather than concatenated JSON and raw pixel data. The GUI session can be brought to the foreground without spawning a duplicate process. Closing it commits the latest graph without a save confirmation, while the parent PhotoCraft document retains its normal save/undo semantics.
 
-For each incoming layer revision, increment the render generation and cancel older results. Send completed 16-row stripes asynchronously and accept them only when their revision matches the current FX input/graph. PhotoCraft must not overwrite its original raster: stripes update a separate effect-result cache. The composition graph can also render headlessly inside PhotoCraft through the library, with no Natron executable required unless opening the graph editor.
+For each incoming layer revision, increment the render generation and cancel older results. Send completed 16-row stripes asynchronously and accept them only when their revision matches the current FX input/graph. PhotoCraft must not overwrite its original raster: stripes update a separate effect-result cache. The composition graph can also render headlessly inside PhotoCraft through the library, with no reference editor executable required unless opening the graph editor.
 
 ## Next integration milestones
 
-1. Replace Natron Viewer and Write's synchronous full-frame path with `RenderEngine` events. Keep old full-frame path for plugins not yet tile-capable, but label fallback and expose cancellation/progress. Use a persistent worker pool and one shared render session per viewer/output.
+1. Replace reference editor Viewer and Write's synchronous full-frame path with `RenderEngine` events. Keep old full-frame path for plugins not yet tile-capable, but label fallback and expose cancellation/progress. Use a persistent worker pool and one shared render session per viewer/output.
 2. Add a host Reader `RegionSource` for decoded/streamed images and PhotoCraft layers. Avoid decoding the same full image for every stripe; support cache budgets and source version invalidation.
 3. Introduce region-aware execution contracts for spatial/temporal kernels and the OpenFX tile adapter. Add tests for image neighborhoods, alpha, HDR and time-dependent effects.
-4. Connect the PhotoCraft document FX model, its raster compositor and command bus to `composecraft-render` without depending on Natron GUI. Add both application patches in separate archives.
+4. Connect the PhotoCraft document FX model, its raster compositor and command bus to `composecraft-render` without depending on ComposeCraft GUI. Add both application patches in separate archives.
 5. Add cross-process IPC for editor sessions, protected Reader/Writer, graph streaming, asynchronous 16-row output delivery and robust process/session cleanup. Test rapid edits, document resizing, failure/restart and out-of-order/stale stripe handling.
-6. Once APIs stabilize, publish an independent `compositor` Rust workspace and pin revisions in Natron/PhotoCraft. Keep a shared conformance test fixture for both consumers.
+6. Once APIs stabilize, publish an independent `compositor` Rust workspace and pin revisions in ComposeCraft/PhotoCraft. Keep a shared conformance test fixture for both consumers.
 
 ## Verification instructions
 

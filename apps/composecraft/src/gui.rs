@@ -16,6 +16,8 @@ mod ofx_browser;
 use ofx_browser::{BrowserAction, OfxBrowser};
 #[path = "ofx_layout.rs"]
 mod ofx_layout;
+#[path = "curve_editor.rs"]
+mod curve_editor;
 #[path = "graph_layout.rs"]
 mod graph_layout;
 use ofx_layout::{FieldGroup, ParameterPage};
@@ -40,6 +42,21 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "python")]
 use crate::python::{self, PythonHost};
+#[cfg(feature = "python")]
+#[path = "python_menu.rs"]
+mod python_menu;
+
+// This is the only menu/palette catalog of built-in nodes that can be created.
+// Plugin discovery is independent, because unavailable OFX plugins are not creatable.
+const CREATE_NODE_TYPES: &[(&str, &str, &str)] = &[
+    ("Read", "read", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Crop", "crop", "Img"),
+    ("Background", "background", "Draw"), ("Checkerboard", "checkerboard", "Draw"), ("Shape", "shape", "Draw"),
+    ("Ramp", "ramp", "Draw"), ("PolyCurve", "poly_curve", "Draw"), ("Region", "curve_region", "Draw"),
+    ("SDF Meta", "sdf_meta", "Draw"), ("Merge", "merge", "Mrg"),
+    ("Grade", "grade", "Clr"), ("ColorCorrect", "color_correct", "Clr"), ("Exposure", "exposure", "Clr"),
+    ("AnimCurve", "anim_curve", "Clr"), ("Invert", "invert", "Clr"), ("Pan", "pan", "Clr"),
+    ("Container", "container", "Oth"), ("Viewer", "viewer", "Oth"), ("Output", "output", "Oth"),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ToolDockTab {
@@ -99,6 +116,13 @@ enum ViewerRenderPermission {
     Run,
     Wait,
     Suppress,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViewerSpaceAction {
+    Start,
+    Stop,
+    None,
 }
 
 impl ViewerFailureGate {
@@ -300,7 +324,9 @@ struct ComposeCraftApp {
     drawing_crop_cache: Option<(NodeId, i32, String, Option<[u32; 4]>)>,
     drawing_add_positions: HashMap<NodeId, [f32; 2]>,
     history_ui_sync_pending: bool,
-    drawing_color_target: Option<(NodeId, usize)>,
+    drawing_color_target: Option<(NodeId, usize, usize)>,
+    active_polycurve: HashMap<NodeId, usize>,
+    viewer_curve_picker_positions: HashMap<NodeId, Pos2>,
     drawing_color_anchor: Option<Pos2>,
     drawing_weight_drag: Option<(NodeId, usize)>,
     remote_source_preview: Option<egui::TextureHandle>,
@@ -336,6 +362,12 @@ struct ComposeCraftApp {
     console_history_draft: String,
     console_continuation: bool,
     selected: Option<NodeId>,
+    selected_nodes: HashSet<NodeId>,
+    marquee_start: Option<Pos2>,
+    marquee_base: HashSet<NodeId>,
+    marquee_modifiers: egui::Modifiers,
+    node_clipboard: Option<Value>,
+    paste_generation: u32,
     pending_source: Option<NodeId>,
     pending_source_output: usize,
     pending_input: Option<(NodeId, usize)>,
@@ -343,6 +375,7 @@ struct ComposeCraftApp {
     node_timeline_subscriptions: HashMap<NodeId, FrameSubscription>,
     node_timeline_events: HashMap<NodeId, FrameChanged>,
     playing: bool,
+    viewer_space_held: bool,
     play_direction: i32,
     status: String,
     show_console: bool,
@@ -410,8 +443,13 @@ struct ComposeCraftApp {
     wire_dragging: bool,
     graph_pan: Vec2,
     graph_zoom: f32,
+    curve_editor: curve_editor::CurveEditor,
+    curve_tab: bool,
+    auto_key: bool,
+    context_editor_open: bool,
     graph_size: Vec2,
     graph_canvas: Option<Rect>,
+    binding_overlay_nodes: HashSet<Option<NodeId>>,
     inspector_drag: Option<SplitDrag>,
     workspace_drag: Option<SplitDrag>,
     inspector_width: f32,
@@ -468,6 +506,8 @@ impl ComposeCraftApp {
             drawing_add_positions: HashMap::new(),
             history_ui_sync_pending: false,
             drawing_color_target: None,
+            active_polycurve: HashMap::new(),
+            viewer_curve_picker_positions: HashMap::new(),
             drawing_color_anchor: None,
             drawing_weight_drag: None,
             remote_source_preview: None,
@@ -503,6 +543,12 @@ impl ComposeCraftApp {
             console_history_draft: String::new(),
             console_continuation: false,
             selected: None,
+            selected_nodes: HashSet::new(),
+            marquee_start: None,
+            marquee_base: HashSet::new(),
+            marquee_modifiers: egui::Modifiers::default(),
+            node_clipboard: None,
+            paste_generation: 0,
             pending_source: None,
             pending_source_output: 0,
             pending_input: None,
@@ -510,6 +556,7 @@ impl ComposeCraftApp {
             node_timeline_subscriptions: HashMap::new(),
             node_timeline_events: HashMap::new(),
             playing: false,
+            viewer_space_held: false,
             play_direction: 1,
             status: String::new(),
             show_console: false,
@@ -577,8 +624,13 @@ impl ComposeCraftApp {
             wire_dragging: false,
             graph_pan: Vec2::ZERO,
             graph_zoom: 1.0,
+            curve_editor: Default::default(),
+            curve_tab: false,
+            auto_key: false,
+            context_editor_open: false,
             graph_size: Vec2::new(800.0, 340.0),
             graph_canvas: None,
+            binding_overlay_nodes: HashSet::new(),
             inspector_drag: None,
             workspace_drag: None,
             inspector_width: 420.0,
@@ -662,6 +714,40 @@ impl ComposeCraftApp {
         }
     }
 
+    fn context_editor(&mut self, ctx: &egui::Context) {
+        let graph = self.controller.lock().expect("controller lock").graph().clone();
+        let frame = self.timeline_channel.frame();
+        let time = self.timeline_channel.time();
+        let original = serde_json::to_string_pretty(graph.context_fields()).unwrap_or_else(|_| "{}".into());
+        let draft_id = egui::Id::unique("context-draft");
+        let mut draft = ctx.data_mut(|d| d.get_temp::<(String,String)>(draft_id)).filter(|(base,_)| base == &original).map(|(_,text)| text).unwrap_or_else(|| original.clone());
+        let mut open = self.context_editor_open;
+        let mut apply = None;
+        egui::Window::new("Context").open(&mut open).default_width(380.0).show(ctx, |ui| {
+            ui.label(format!("frame: {frame}    time: {time:.6}"));
+            ui.weak("Additional JSON fields (frame and time are read-only)");
+            if let Ok(context) = composition_core::ContextNode::new(frame,time,graph.context_fields().clone()) {
+                for (name,value) in context.parameters() {
+                    ui.add(egui::Label::new(format!("{name}: {value}")).sense(Sense::click())).context_menu(|ui| {
+                        if ui.button("Copy parameter").clicked() {
+                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("parameter-clipboard"),(format!("${name}"),value.clone(),String::new()))); ui.close();
+                        }
+                    });
+                }
+            }
+
+            ui.add(egui::TextEdit::multiline(&mut draft).code_editor().desired_rows(8).desired_width(f32::INFINITY));
+            let parsed = serde_json::from_str::<composition_core::ContextFields>(&draft).map_err(|e| e.to_string()).and_then(|fields| { composition_core::ContextNode::new(frame,time,fields.clone())?; Ok(fields) });
+            if let Err(error) = &parsed { ui.colored_label(Color32::LIGHT_RED,error); }
+            if ui.add_enabled(parsed.is_ok(),egui::Button::new("Apply")).clicked() { apply = parsed.ok(); }
+        });
+        self.context_editor_open = open;
+        if let Some(fields) = apply {
+            let result = self.controller.lock().expect("controller lock").execute("graph.context.set", &json!({"fields":fields}));
+            match result { Ok(_) => { self.dirty = true; ctx.data_mut(|d| d.remove::<(String,String)>(draft_id)); }, Err(error) => self.status = error }
+        } else { ctx.data_mut(|d| d.insert_temp(draft_id,(original,draft))); }
+    }
+
     fn snapshot(&self) -> Graph {
         self.controller.lock().expect("controller lock").scoped_graph(&self.container_path).unwrap_or_default()
     }
@@ -691,6 +777,7 @@ impl ComposeCraftApp {
     }
 
     fn navigate_container(&mut self, depth: usize) {
+        self.binding_overlay_nodes.clear();
         self.preserve_graph_layout();
         self.container_path.truncate(depth);
         if self.container_path.is_empty() {
@@ -707,7 +794,7 @@ impl ComposeCraftApp {
             self.graph_pan = Vec2::new(saved.pan[0], saved.pan[1]);
             self.graph_zoom = if saved.zoom > 0.0 { saved.zoom } else { 1.0 };
         }
-        self.selected = None;
+        self.clear_selection();
         self.pending_source = None;
         self.pending_input = None;
         self.dragged_node = None;
@@ -724,12 +811,13 @@ impl ComposeCraftApp {
         if !self.snapshot().node(id).is_some_and(|node| matches!(node.op, NodeOp::Container { .. })) { return; }
         self.preserve_graph_layout();
         self.container_path.push(id);
+        self.binding_overlay_nodes.clear();
         let saved = self.container_layouts.get(&self.container_scope_key()).cloned().unwrap_or_default();
         self.node_positions = saved.positions.into_iter().map(|(id, point)| (id, Pos2::new(point[0], point[1]))).collect();
         self.node_ports = saved.ports;
         self.graph_pan = Vec2::new(saved.pan[0], saved.pan[1]);
         self.graph_zoom = if saved.zoom > 0.0 { saved.zoom } else { 1.0 };
-        self.selected = None;
+        self.clear_selection();
         self.pending_source = None;
         self.pending_input = None;
         self.temporary_viewer = None;
@@ -740,7 +828,93 @@ impl ComposeCraftApp {
         self.thumbnail_failures.clear();
     }
 
-    fn command(&mut self, method: &str, params: Value) -> Option<Value> {
+
+    /// Redirect edits of bound parameters into an ephemeral tweak or source key.
+    /// Retains all unbound changes in the ordinary graph command and never
+    /// persists the overridden destination parameter itself.
+    fn bound_parameter_edit(&mut self, method: &str, params: &mut Value) -> Result<bool, String> {
+        if !matches!(method, "graph.set_op" | "node.parameter.set" | "ofx.parameter.set") { return Ok(false); }
+        let Some(id) = params.get("id").and_then(Value::as_u64) else { return Ok(false); };
+        let graph = self.snapshot();
+        let Some(node) = graph.node(id) else { return Ok(false); };
+        if node.bindings.is_empty() { return Ok(false); }
+        let ofx = matches!(node.op, NodeOp::Ofx { .. });
+        let old_op = serde_json::to_value(&node.op).map_err(|error| error.to_string())?;
+        let mut operation = if method == "graph.set_op" {
+            params.get("op").cloned().ok_or("missing edited operation")?
+        } else {
+            let mut op = old_op.clone();
+            let name = params.get("name").and_then(Value::as_str).ok_or("missing parameter name")?;
+            let value = params.get("value").cloned().ok_or("missing parameter value")?;
+            let field = if ofx { op.get_mut("parameters").and_then(Value::as_object_mut) } else { op.as_object_mut() }.ok_or("malformed edited operation")?;
+            field.insert(name.to_owned(), value);
+            op
+        };
+        let frame = self.timeline_channel.frame();
+        let time = self.timeline_channel.time();
+        let previous = {
+            let controller = self.controller.lock().map_err(|error| error.to_string())?;
+            let preview = controller.preview_graph(frame)?;
+            let scoped = if self.container_path.is_empty() { preview } else { preview.scoped(&self.container_path).map_err(|error| error.to_string())? };
+            let context = composition_core::ContextNode::new(frame, time, scoped.context_fields().clone())?;
+            scoped.resolved_operation(id, frame, &context).unwrap_or_else(|_| node.op.clone())
+        };
+        let previous = serde_json::to_value(previous).map_err(|error| error.to_string())?;
+        let mut edits = Vec::new();
+        for name in node.bindings.keys() {
+            if matches!(node.op, NodeOp::AnimCurve { .. }) && name == "time" { continue; }
+            let edited = if ofx { operation.get("parameters").and_then(Value::as_object).and_then(|fields| fields.get(name)) } else { operation.get(name) };
+            let existing = if ofx { previous.get("parameters").and_then(Value::as_object).and_then(|fields| fields.get(name)) } else { previous.get(name) };
+            let authored = if ofx { old_op.get("parameters").and_then(Value::as_object).and_then(|fields| fields.get(name)) } else { old_op.get(name) };
+            let explicitly_edited = method == "graph.set_op" || params.get("name").and_then(Value::as_str) == Some(name.as_str());
+            if explicitly_edited && edited.is_some() && edited != existing && edited != authored { edits.push((name.to_owned(), edited.cloned().unwrap_or(Value::Null))); }
+            // Keep the operation's authored bound field, even when another
+            // unbound parameter was edited in the same inspector interaction.
+            let old = if ofx { old_op.get("parameters").and_then(Value::as_object).and_then(|params| params.get(name)) } else { old_op.get(name) };
+            if let Some(value) = old.cloned() {
+                let fields = if ofx { operation.get_mut("parameters").and_then(Value::as_object_mut) } else { operation.as_object_mut() }.ok_or("malformed edited operation")?;
+                fields.insert(name.clone(), value);
+            }
+        }
+        if edits.is_empty() {
+            if method == "graph.set_op" {
+                params["op"] = operation.clone();
+                return Ok(operation == old_op);
+            }
+            return Ok(false);
+        }
+        // Validate every source before changing the controller's live state.
+        let pending = {
+            let controller = self.controller.lock().map_err(|error| error.to_string())?;
+            let graph = if self.container_path.is_empty() { controller.graph().clone() } else { controller.graph().scoped(&self.container_path).map_err(|error| error.to_string())? };
+            for (name, value) in &edits {
+                graph.preview_bound_tweak(id, name, value, frame)?;
+                if self.auto_key {
+                    let mut copy = graph.clone();
+                    copy.key_bound_parameter(id, name, value, time)?;
+                }
+            }
+            edits
+        };
+        for (name, value) in pending {
+            self.controller.lock().map_err(|error| error.to_string())?.execute("tweak.preview", &json!({"scope":self.container_path,"id":id,"name":name,"value":value,"frame":frame,"time":time}))?;
+        }
+        if self.auto_key { self.controller.lock().map_err(|error| error.to_string())?.execute("tweak.commit", &Value::Null)?; }
+        self.dirty = true;
+        self.viewer_failure_gate.clear();
+        self.cancel_viewer_render();
+        if method == "graph.set_op" {
+            params["op"] = operation.clone();
+            Ok(operation == old_op)
+        } else { Ok(true) }
+    }
+
+    fn command(&mut self, method: &str, mut params: Value) -> Option<Value> {
+        match self.bound_parameter_edit(method, &mut params) {
+            Ok(true) => { self.status = format!("{method}: tweak accepted"); return Some(json!({"ok":true,"tweak":true})); }
+            Ok(false) => {},
+            Err(error) => { self.status = format!("{method}: {error}"); return None; }
+        }
         let (result, affected) = {
             let mut controller = self.controller.lock().expect("controller lock");
             let viewer = self.viewer_node.or_else(|| controller.graph().nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer)).map(|node| node.id));
@@ -795,6 +969,8 @@ impl ComposeCraftApp {
     }
 
     fn after_document_change(&mut self) {
+        self.timeline_channel.set_frame(self.timeline_channel.frame());
+        self.binding_overlay_nodes.clear();
         self.cancel_viewer_render();
         self.cancel_thumbnail_render();
         self.container_path.clear();
@@ -806,6 +982,7 @@ impl ComposeCraftApp {
         self.node_ports.clear();
         self.onscreen_slider_positions.clear();
         self.onscreen_ofx_slider_positions.clear();
+        self.viewer_curve_picker_positions.clear();
         self.pan_extent_cache = None;
         self.drawing_crop_cache = None;
         self.drawing_add_positions.clear();
@@ -832,7 +1009,7 @@ impl ComposeCraftApp {
         self.viewer_pan = Vec2::ZERO;
         self.viewer_middle_pan = false;
         self.graph_middle_pan = false;
-        self.selected = None;
+        self.clear_selection();
         self.pinned_inspectors.clear();
         self.inspector_tabs.clear();
         self.inspector_blocks.clear();
@@ -955,7 +1132,7 @@ impl ComposeCraftApp {
                         self.node_positions.insert(node_id, position);
                     }
                     if replace { self.node_ports.remove(&node_id); }
-                    self.selected = Some(node_id);
+                    self.select_only(node_id);
                     (true, format!("Node #{node_id} created and selected. CPU RGBA rendering is available if this effect supports the implemented host features."))
                 } else {
                     self.status = "ofx.add: missing node ID in successful response".into();
@@ -1110,6 +1287,7 @@ impl ComposeCraftApp {
         }
         if self.command("project.load", json!({ "path": path })).is_some() {
             self.project_path = path.to_owned();
+            self.timeline_channel.set_frame(self.timeline_channel.frame());
             self.restore_ui_document();
             self.viewer_node = self.snapshot().nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer)).map(|node| node.id);
             self.record_recent(Path::new(path));
@@ -1198,9 +1376,13 @@ impl ComposeCraftApp {
     }
 
     fn add_node(&mut self, label: &str, op: Value) {
+        let graph = self.snapshot();
+        let label = if graph.nodes().iter().any(|n| n.name == label) {
+            (1..).map(|i| format!("{label}{i}")).find(|name| !graph.nodes().iter().any(|n| n.name == *name)).unwrap_or_else(|| label.to_owned())
+        } else { label.to_owned() };
         if let Some(result) = self.command("graph.add", json!({ "name": label, "op": op })) {
             if let Some(id) = result["id"].as_u64() {
-                self.selected = Some(id);
+                self.select_only(id);
                 self.node_positions.insert(id, Pos2::new(80.0 + (id % 4) as f32 * 40.0, 80.0 + (id % 6) as f32 * 38.0));
             }
         }
@@ -1257,6 +1439,7 @@ impl ComposeCraftApp {
     }
 
     fn restore_ui_document(&mut self) {
+        self.binding_overlay_nodes.clear();
         if let Some(value) = self.command("project.ui.get", Value::Null) {
             if let Ok(doc) = serde_json::from_value::<GuiDocument>(value) {
                 self.container_path.clear();
@@ -1299,7 +1482,7 @@ impl ComposeCraftApp {
         self.cancel_thumbnail_render();
         self.thumbnail_textures.clear();
         self.thumbnail_failures.clear();
-        self.selected = None;
+        self.clear_selection();
         self.viewer_node = None;
         self.dirty = true;
     }
@@ -1311,7 +1494,7 @@ impl ComposeCraftApp {
                 let old = self.node_positions.get(&id).copied().unwrap_or(Pos2::new(100.0, 100.0));
                 self.node_positions.insert(new_id, old + Vec2::new(36.0, 48.0));
                 if let Some(layout) = self.node_ports.get(&id).cloned() { self.node_ports.insert(new_id, layout); }
-                self.selected = Some(new_id);
+                self.select_only(new_id);
             }
         }
     }
@@ -1356,6 +1539,52 @@ impl ComposeCraftApp {
         let stroke = Stroke::new((2.6 * zoom).max(2.0), Color32::from_rgb(183, 207, 221));
         painter.line_segment([base + orthogonal * wing, tip], stroke);
         painter.line_segment([base - orthogonal * wing, tip], stroke);
+    }
+
+    // None denotes the implicit Context, not an image port. Resolve node names
+    // exactly as the parameter resolver does (including ambiguity rejection).
+    fn binding_overlay_edges(graph: &Graph, shown: &HashSet<Option<NodeId>>) -> BTreeSet<(Option<NodeId>, NodeId)> {
+        let mut edges = BTreeSet::new();
+        for consumer in graph.nodes() {
+            for binding in consumer.bindings.values() {
+                for expression in binding.split(',').map(str::trim).filter(|value| !value.is_empty()) {
+                    let provider = if expression.starts_with('$') {
+                        None
+                    } else {
+                        let name = expression.rsplit_once('.').map_or(expression, |(name, _)| name);
+                        if name.is_empty() || name.starts_with('$') { continue; }
+                        let mut candidates = graph.nodes().iter().filter(|node| node.name == name);
+                        let Some(node) = candidates.next() else { continue; };
+                        if candidates.next().is_some() || node.id == consumer.id { continue; }
+                        Some(node.id)
+                    };
+                    if shown.contains(&provider) || shown.contains(&Some(consumer.id)) {
+                        edges.insert((provider, consumer.id));
+                    }
+                }
+            }
+        }
+        edges
+    }
+
+    fn binding_arrow(painter: &egui::Painter, source: Rect, destination: Rect, zoom: f32) {
+        let delta = destination.center() - source.center();
+        if delta.length_sq() < 1.0 { return; }
+        let direction = delta.normalized();
+        let edge = |r: Rect| {
+            let half = r.size() * 0.5;
+            (half.x / direction.x.abs().max(1e-6)).min(half.y / direction.y.abs().max(1e-6))
+        };
+        let from = source.center() + direction * edge(source);
+        let to = destination.center() - direction * edge(destination);
+        if (to - from).dot(direction) < 6.0 { return; }
+        let color = Color32::from_rgb(215, 150, 255);
+        let stroke = Stroke::new((1.6 * zoom).clamp(1.5, 3.0), color);
+        painter.line_segment([from, to], stroke);
+        let wing = Vec2::new(-direction.y, direction.x) * (5.0 * zoom).clamp(4.0, 9.0);
+        let base = to - direction * (11.0 * zoom).clamp(8.0, 18.0);
+        painter.line_segment([base + wing, to], stroke);
+        painter.line_segment([base - wing, to], stroke);
     }
 
     fn output_socket_channels(graph: &Graph, node: &Node, index: usize, depth: usize) -> std::collections::BTreeMap<String, &'static str> {
@@ -1650,7 +1879,11 @@ impl ComposeCraftApp {
         let revision = self.controller.lock().expect("controller lock").graph_render_revision();
         if revision != self.last_graph_revision { self.last_graph_revision = revision; self.dirty = true; }
         if !self.dirty { self.poll_viewer_render(ctx); return; }
-        let original = self.temporary_viewer.as_ref().map(|temporary| temporary.graph.clone()).unwrap_or_else(|| self.snapshot());
+        let mut original = self.temporary_viewer.as_ref().map(|temporary| temporary.graph.clone()).unwrap_or_else(|| self.snapshot());
+        let frame = self.timeline_channel.frame();
+        let render_frame = self.render_frame_for_timeline(frame);
+        let fields = self.controller.lock().expect("controller lock").graph().context_fields().clone();
+        if let Ok(context) = composition_core::ContextNode::new(frame,self.timeline_channel.time(),fields) { original.set_context_override(context); }
         let graph = match Self::remote_preview_graph(&original, source) {
             Ok(graph) => graph,
             Err(error) => { self.cancel_viewer_render(); self.status = format!("Remote Viewer: {error}"); return; }
@@ -1658,19 +1891,28 @@ impl ComposeCraftApp {
         let float_raster = self.effect_session.as_ref().and_then(EffectFileSession::float_raster).map(|(w,h,_,pixels)| (*w,*h,pixels.to_vec()));
         let (settings, workers) = { let controller = self.controller.lock().expect("controller lock"); (controller.settings().clone(), controller.render_workers()) };
         let channels = self.viewer_channels;
-        let frame = self.timeline_channel.frame();
         self.dirty = false;
         self.viewer_job = Some(ViewerJob { output, frame, key: String::new(), trace: false, remote: true, live_writer: false });
         self.viewer_server.submit(ctx, move |cancelled| {
             let (image, area) = if let Some((width, height, pixels)) = float_raster {
-                composecraft_runtime::render_branch(&original, output, width, height, frame, &pixels).and_then(composecraft_runtime::crop_for_viewer).map(|(image, area)| (Arc::new(image), area))?
-            } else { render_preview_snapshot(&graph, &settings, output, frame, workers, cancelled)? };
+                composecraft_runtime::render_branch(&original, output, width, height, render_frame, &pixels).and_then(composecraft_runtime::crop_for_viewer).map(|(image, area)| (Arc::new(image), area))?
+            } else { render_preview_snapshot(&graph, &settings, output, render_frame, workers, cancelled)? };
             Ok(Self::viewer_image(image, area, channels))
         });
     }
 
+    fn render_frame_for_timeline(&self, frame: i32) -> i32 {
+        self.effect_session.as_ref().and_then(|session| {
+            let (local, _) = session.host_timing()?;
+            let (_, _, absolute, _) = session.float_raster()?;
+            Some((i64::from(*absolute) + i64::from(frame) - i64::from(local)).clamp(i64::from(i32::MIN),i64::from(i32::MAX)) as i32)
+        }).unwrap_or(frame)
+    }
+
     fn update_preview(&mut self, ctx: &egui::Context) {
         if let Some(session) = &mut self.effect_session {
+            let previous_timing = session.host_timing();
+            let first_source = self.remote_source_preview.is_none();
             match session.raster_update() {
                 Ok(Some((width, height, rgba))) => {
                     if let Some(image) = Self::source_thumbnail([width, height], &rgba) {
@@ -1683,7 +1925,10 @@ impl ComposeCraftApp {
                     let texture = ctx.load_texture("anicraft-fx-source", egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba), egui::TextureOptions::LINEAR);
                     self.remote_source_preview = Some(texture.clone());
                     self.remote_source_size = [width, height];
-                    if let Some((_,_,frame,_)) = session.float_raster() { self.timeline_channel.set_frame(*frame); }
+                    if let Some((frame,time)) = session.host_timing() {
+                        if first_source || previous_timing != session.host_timing() { self.timeline_channel.set_position(frame,time); }
+                    } else if let Some((_,_,frame,_)) = session.float_raster() { if first_source {self.timeline_channel.set_frame(*frame);} }
+                    self.cancel_viewer_render();
                     self.pan_extent_cache = None;
                     self.drawing_crop_cache = None;
                     self.cancel_thumbnail_render();
@@ -1740,7 +1985,9 @@ impl ComposeCraftApp {
         let output = self.temporary_viewer.as_ref().map(|temporary| temporary.viewer).or_else(|| self.viewer_node.filter(|id| graph.node(*id).is_some())).or_else(|| graph.nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer)).map(|node| node.id)).or_else(|| graph.nodes().iter().find(|node| matches!(node.op, NodeOp::Output)).map(|node| node.id));
         let Some(output) = output else { return; };
         let evaluation = EvaluationContext::at_frame(self.timeline_channel.frame());
-        let attempt_key = self.last_output_key.clone();
+        let time = self.timeline_channel.time();
+        let fractional = time != f64::from(evaluation.frame);
+        let attempt_key = if fractional { format!("{}:time={:016x}", self.last_output_key, time.to_bits()) } else { self.last_output_key.clone() };
         match self.viewer_failure_gate.check(output, evaluation.frame, &attempt_key, Instant::now()) {
             ViewerRenderPermission::Suppress => return,
             ViewerRenderPermission::Wait => {
@@ -1766,13 +2013,24 @@ impl ComposeCraftApp {
             self.diagnostics.push(format!("VIEWER request output={output} frame={} reachable OFX=[{}]", evaluation.frame, reachable.join(", ")));
             if reachable.is_empty() { self.diagnostics.push("VIEWER notice: no OFX node is reachable from the selected Viewer output"); }
         }
-        let (render_graph, settings, workers) = {
+        let (mut render_graph, settings, workers) = {
             let controller = self.controller.lock().expect("controller lock");
-            (self.temporary_viewer.as_ref().map(|temporary| temporary.graph.clone()).unwrap_or_else(|| controller.graph().clone()), controller.settings().clone(), controller.render_workers())
+            (if controller.has_pending_tweaks() && self.temporary_viewer.is_none() { controller.preview_graph(evaluation.frame).unwrap_or_else(|_| controller.graph().clone()) }
+             else { self.temporary_viewer.as_ref().map(|temporary| temporary.graph.clone()).unwrap_or_else(|| controller.graph().clone()) }, controller.settings().clone(), controller.render_workers())
         };
         // Preserve the shared live Writer-preview executor and subscriptions. Its
         // actual Writer computation runs off the GUI thread in the Controller.
-        if self.temporary_viewer.is_some() || composecraft_runtime::io_pipeline::connected_writer(&render_graph, output).is_none() {
+        // A fractional preview uses a private execution snapshot rather than
+        // the integer-keyed live Writer preview cache.
+        if fractional {
+            let fields = render_graph.context_fields().clone();
+            match composition_core::ContextNode::new(evaluation.frame, time, fields) {
+                Ok(context) => render_graph.set_context_override(context),
+                Err(error) => { self.status = format!("Viewer Context: {error}"); return; }
+            }
+        }
+        let pending_tweaks = self.controller.lock().expect("controller lock").has_pending_tweaks();
+        if pending_tweaks || fractional || self.temporary_viewer.is_some() || composecraft_runtime::io_pipeline::connected_writer(&render_graph, output).is_none() {
             let channels = self.viewer_channels;
             let frame = evaluation.frame;
             self.viewer_job = Some(ViewerJob { output, frame, key: attempt_key, trace: trace_ofx, remote: false, live_writer: false });
@@ -1809,8 +2067,14 @@ impl ComposeCraftApp {
     }
 
     fn menu(&mut self, ui: &mut egui::Ui) {
+        #[cfg(feature = "python")]
+        let python_snapshot = self.python.as_ref().and_then(|host| host.menu_snapshot().ok()).unwrap_or(Value::Null);
         egui::MenuBar::new().ui(ui, |ui| {
+            #[cfg(feature = "python")]
+            python_menu::render_roots(ui, "File", &python_snapshot, self.python.as_ref(), &mut self.console_log, &self.icon_assets);
             ui.menu_button("File", |ui| {
+                #[cfg(feature = "python")]
+                if let Some(host) = self.python.as_ref() { python_menu::render_contents(ui, &["File".to_owned()], &python_snapshot, host, &mut self.console_log, &self.icon_assets); }
                 if ui.button("New Project        Ctrl+N").clicked() { self.request_document_action(PendingAction::New, ui.ctx()); ui.close(); }
                 if ui.button("Open Project...    Ctrl+O").clicked() { self.request_document_action(PendingAction::Open, ui.ctx()); ui.close(); }
                 if ui.button("Save Project      Ctrl+S").clicked() { self.save_project(false); ui.close(); }
@@ -1839,16 +2103,26 @@ impl ComposeCraftApp {
                 ui.separator();
                 if ui.button("Exit").clicked() { self.request_document_action(PendingAction::Exit, ui.ctx()); ui.close(); }
             });
+            #[cfg(feature = "python")]
+            python_menu::render_roots(ui, "Edit", &python_snapshot, self.python.as_ref(), &mut self.console_log, &self.icon_assets);
             ui.menu_button("Edit", |ui| {
+                #[cfg(feature = "python")]
+                if let Some(host) = self.python.as_ref() { python_menu::render_contents(ui, &["Edit".to_owned()], &python_snapshot, host, &mut self.console_log, &self.icon_assets); }
                 let history = self.controller.lock().expect("controller lock").execute("project.history", &Value::Null).unwrap_or_else(|_| json!({}));
                 if ui.add_enabled(history["undo"].as_u64().unwrap_or(0) > 0, egui::Button::new("Undo        Ctrl+Z")).clicked() { self.undo(); ui.close(); }
                 if ui.add_enabled(history["redo"].as_u64().unwrap_or(0) > 0, egui::Button::new("Redo        Ctrl+Y")).clicked() { self.redo(); ui.close(); }
                 ui.separator();
-                if ui.button("Delete Node     Delete").clicked() { self.delete_selected(); ui.close(); }
+                if ui.button("Copy Nodes        Ctrl+C").clicked() { self.copy_selected(ui.ctx()); ui.close(); }
+                if ui.button("Paste Nodes       Ctrl+V").clicked() { self.paste_selected(None, ui.ctx().pointer_hover_pos()); ui.close(); }
+                if ui.button("Delete Selected   Delete").clicked() { self.delete_selected(); ui.close(); }
                 if ui.button("Duplicate Node   Ctrl+D").clicked() { self.duplicate_selected(); ui.close(); }
                 if ui.button("Rename Node      N").clicked() { self.begin_rename(); ui.close(); }
             });
+            #[cfg(feature = "python")]
+            python_menu::render_roots(ui, "Render", &python_snapshot, self.python.as_ref(), &mut self.console_log, &self.icon_assets);
             ui.menu_button("Render", |ui| {
+                #[cfg(feature = "python")]
+                if let Some(host) = self.python.as_ref() { python_menu::render_contents(ui, &["Render".to_owned()], &python_snapshot, host, &mut self.console_log, &self.icon_assets); }
                 let current = self.controller.lock().expect("controller lock").render_workers();
                 let thread_label = if self.render_thread_preference == 0 { format!("Auto ({current})") } else { current.to_string() };
                 ui.menu_button(format!("Render threads: {thread_label}"), |ui| {
@@ -1868,10 +2142,18 @@ impl ComposeCraftApp {
                 if ui.button("Render All Writes...     F5").clicked() { self.queue_writes(false); ui.close(); }
                 if ui.button("Show Render Queue").clicked() { self.open_render_queue_dock(); ui.close(); }
             });
+            #[cfg(feature = "python")]
+            python_menu::render_roots(ui, "Cache", &python_snapshot, self.python.as_ref(), &mut self.console_log, &self.icon_assets);
             ui.menu_button("Cache", |ui| {
+                #[cfg(feature = "python")]
+                if let Some(host) = self.python.as_ref() { python_menu::render_contents(ui, &["Cache".to_owned()], &python_snapshot, host, &mut self.console_log, &self.icon_assets); }
                 if ui.button("Refresh Viewer Cache").clicked() { self.viewer_failure_gate.clear(); self.dirty = true; ui.close(); }
             });
+            #[cfg(feature = "python")]
+            python_menu::render_roots(ui, "Window", &python_snapshot, self.python.as_ref(), &mut self.console_log, &self.icon_assets);
             ui.menu_button("Window", |ui| {
+                #[cfg(feature = "python")]
+                if let Some(host) = self.python.as_ref() { python_menu::render_contents(ui, &["Window".to_owned()], &python_snapshot, host, &mut self.console_log, &self.icon_assets); }
                 if ui.button("Python Console").clicked() { self.open_console_dock(); ui.close(); }
                 if ui.button("Render Queue").clicked() { self.open_render_queue_dock(); ui.close(); }
                 if ui.button("Reset Layout").clicked() { self.reset_layout(); ui.close(); }
@@ -1882,27 +2164,12 @@ impl ComposeCraftApp {
                 if ui.button("Node Catalog…").clicked() { self.show_catalog = true; ui.close(); }
                 if ui.button("OpenFX Plugins...").clicked() { self.show_ofx = true; ui.close(); }
                 if ui.button("Diagnostics...").clicked() { self.show_diagnostics = true; ui.close(); }
-                #[cfg(feature = "python")]
-                {
-                    let entries = self.python.as_ref().and_then(|python| python.menu_names().ok()).unwrap_or_default();
-                    if !entries.is_empty() {
-                        ui.menu_button("Python Actions", |ui| {
-                            for (index, label) in entries.iter().enumerate() {
-                                if ui.button(label).clicked() {
-                                    if let Some(host) = self.python.as_ref() {
-                                        match host.run_menu(index) {
-                                            Ok(output) => self.console_log.push_str(&output),
-                                            Err(error) => self.console_log.push_str(&format!("Python menu: {error}\n")),
-                                        }
-                                    }
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                }
             });
-            ui.menu_button("Help", |ui| { ui.label("ComposeCraft — see README.md and docs/gui.md"); });
+            #[cfg(feature = "python")]
+            python_menu::render_roots(ui, "Help", &python_snapshot, self.python.as_ref(), &mut self.console_log, &self.icon_assets);
+            ui.menu_button("Help", |ui| {
+                #[cfg(feature = "python")]
+                if let Some(host) = self.python.as_ref() { python_menu::render_contents(ui, &["Help".to_owned()], &python_snapshot, host, &mut self.console_log, &self.icon_assets); } ui.label("ComposeCraft — see README.md and docs/gui.md"); });
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button(if self.remote_server.is_some() { format!("API :{}", self.remote_port) } else { "API: OFF".to_owned() }, |ui| {
@@ -1919,29 +2186,14 @@ impl ComposeCraftApp {
 
     fn palette(&mut self, ui: &mut egui::Ui) {
         ui.vertical(|ui| {
-            ui.menu_button("Img", |ui| {
-                for (name, kind) in [("Read", "read"), ("Write", "write"), ("Fit", "fit"), ("Crop", "crop")] {
-                    if ui.button(name).clicked() { self.add_node_kind(kind); ui.close(); }
-                }
-            });
-            ui.menu_button("Draw", |ui| {
-                for (name, kind) in [("Background", "background"), ("Checkerboard", "checkerboard"), ("Shape", "shape"), ("Ramp", "ramp"), ("PolyCurve", "poly_curve"), ("Region", "curve_region"), ("SDF Meta", "sdf_meta")] {
-                    if ui.button(name).clicked() { self.add_node_kind(kind); ui.close(); }
-                }
-            });
-            ui.menu_button("Mrg", |ui| {
-                if ui.button("Merge").clicked() { self.add_node_kind("merge"); ui.close(); }
-            });
-            ui.menu_button("Clr", |ui| {
-                for (name, kind) in [("Grade", "grade"), ("ColorCorrect", "color_correct"), ("Exposure", "exposure"), ("Invert", "invert"), ("Pan", "pan")] {
-                    if ui.button(name).clicked() { self.add_node_kind(kind); ui.close(); }
-                }
-            });
-            ui.menu_button("Oth", |ui| {
-                if ui.button("Viewer").clicked() { self.add_node_kind("viewer"); ui.close(); }
-                if ui.button("Output").clicked() { self.add_node_kind("output"); ui.close(); }
-                if ui.button("All node types…").clicked() { self.show_catalog = true; ui.close(); }
-            });
+            for group in ["Img", "Draw", "Mrg", "Clr", "Oth"] {
+                ui.menu_button(group, |ui| {
+                    for &(name, kind, category) in CREATE_NODE_TYPES {
+                        if category == group && ui.button(name).clicked() { self.add_node_kind(kind); ui.close(); }
+                    }
+                    if group == "Oth" && ui.button("All plugin types…").clicked() { self.show_catalog = true; ui.close(); }
+                });
+            }
         });
     }
 
@@ -2246,9 +2498,42 @@ impl ComposeCraftApp {
         });
         ui.separator();
         let mut operation = node.op.clone();
+        if !node.bindings.is_empty() {
+            let frame = self.timeline_channel.frame();
+            if let Ok(controller) = self.controller.lock() {
+                if let Ok(graph) = controller.preview_graph(frame).and_then(|graph| if self.container_path.is_empty() { Ok(graph) } else { graph.scoped(&self.container_path).map_err(|error| error.to_string()) }) {
+                    if let Ok(context) = composition_core::ContextNode::new(frame, self.timeline_channel.time(), graph.context_fields().clone()) {
+                        if let Ok(resolved) = graph.resolved_operation(node.id, frame, &context) { operation = resolved; }
+                    }
+                }
+            }
+        }
         let mut changed = false;
         let mut resize_container = None;
         match &mut operation {
+            NodeOp::AnimCurve { time, splines } => {
+                ui.horizontal(|ui| { ui.label("Time"); changed |= Self::number_field(ui, (node.id,"anim-time"), time); });
+                let mut remove = None;
+                for (index, spline) in splines.iter_mut().enumerate() {
+                    egui::CollapsingHeader::new(&spline.name).id_salt((node.id,"anim",index)).default_open(true).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Name"); changed |= ui.text_edit_singleline(&mut spline.name).changed();
+                            if ui.small_button("×").clicked() { remove = Some(index); }
+                        });
+                        changed |= ui.color_edit_button_srgb(&mut spline.color).changed();
+                        use composition_core::CurveExtrapolation::{Constant,Slope};
+                        ui.horizontal(|ui| { ui.label("Pre"); changed |= Self::enum_dropdown(ui,(node.id,index,"pre"),&mut spline.pre,&[("Constant",Constant),("Slope",Slope)]); });
+                        ui.horizontal(|ui| { ui.label("Post"); changed |= Self::enum_dropdown(ui,(node.id,index,"post"),&mut spline.post,&[("Constant",Constant),("Slope",Slope)]); });
+                    });
+                }
+                if let Some(i) = remove { splines.remove(i); self.curve_editor.spline_removed(node.id,i); changed = true; }
+                if ui.button("+ Spline").clicked() {
+                    let mut spline = composition_core::AnimSpline::default();
+                    let index = (1..).find(|i| !splines.iter().any(|s| s.name == format!("value{i}"))).unwrap_or(1);
+                    spline.name = format!("value{index}"); splines.push(spline); changed = true;
+                }
+                if ui.button("Curve Editor").clicked() { self.curve_tab = true; }
+            }
             NodeOp::Solid { rgba } => {
                 ui.horizontal(|ui| {
                     ui.label("Color RGBA");
@@ -2432,7 +2717,78 @@ impl ComposeCraftApp {
                 for index in 0..128 { let t = (index as f32 + 0.5) / 128.0; let rgba = composition_core::ramp_color(&stops, *mode, t); let bg = if index / 8 % 2 == 0 { 0.3 } else { 0.5 }; let color = Color32::from_rgb((255.0 * (Self::display_srgb(rgba[0]) * rgba[3] + bg * (1.0 - rgba[3]))) as u8, (255.0 * (Self::display_srgb(rgba[1]) * rgba[3] + bg * (1.0 - rgba[3]))) as u8, (255.0 * (Self::display_srgb(rgba[2]) * rgba[3] + bg * (1.0 - rgba[3]))) as u8); let left = rect.left() + rect.width() * index as f32 / 128.0; let right = rect.left() + rect.width() * (index + 1) as f32 / 128.0; ui.painter().rect_filled(Rect::from_min_max(Pos2::new(left, rect.top()), Pos2::new(right, rect.bottom())), egui::CornerRadius::ZERO, color); }
                 changed |= Self::generator_properties(ui, node.id, options);
             }
-            NodeOp::PolyCurve { curve, curve_source, fill_enabled, stroke_enabled, fill, stroke, stroke_width, join, cap, adaptive_sampling, max_segment_length_px, max_deviation_px, options } => {
+            NodeOp::PolyCurve { curve, curve_source, extra_curves, primary_enabled, primary_file_path, primary_file, primary_blend, fill_enabled, stroke_enabled, fill, stroke, stroke_width, join, cap, adaptive_sampling, max_segment_length_px, max_deviation_px, options } => {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!("Curve blocks ({})", 1 + extra_curves.len()));
+                    if ui.button("+ Curve").clicked() { extra_curves.push(composition_core::PolyCurveLayer::default()); self.active_polycurve.insert(node.id, extra_curves.len()); changed = true; }
+                    if !extra_curves.is_empty() && ui.small_button("Remove selected").clicked() {
+                        let active = self.active_polycurve.get(&node.id).copied().unwrap_or(0).min(extra_curves.len());
+                        if active == 0 {
+                            let block = extra_curves.remove(0);
+                            *curve = block.curve; *fill_enabled = block.fill_enabled; *stroke_enabled = block.stroke_enabled;
+                            *fill = block.fill; *stroke = block.stroke; *stroke_width = block.stroke_width;
+                            *join = block.join; *cap = block.cap; *primary_file_path = block.file_path;
+                            *primary_file = block.file; *primary_blend = block.blend; *primary_enabled = block.enabled;
+                        } else { extra_curves.remove(active - 1); }
+                        self.active_polycurve.insert(node.id, active.min(extra_curves.len()));
+                        changed = true;
+                    }
+                });
+                let is_active = self.active_polycurve.get(&node.id).copied().unwrap_or(0) == 0;
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(is_active, "Curve 1 (primary)").clicked() { self.active_polycurve.insert(node.id, 0); }
+                    if !extra_curves.is_empty() && ui.small_button("↓").on_hover_text("Move primary below second curve").clicked() {
+                        let next = &mut extra_curves[0];
+                        std::mem::swap(curve, &mut next.curve);
+                        std::mem::swap(fill, &mut next.fill); std::mem::swap(stroke, &mut next.stroke);
+                        std::mem::swap(fill_enabled, &mut next.fill_enabled); std::mem::swap(stroke_enabled, &mut next.stroke_enabled);
+                        std::mem::swap(stroke_width, &mut next.stroke_width); std::mem::swap(join, &mut next.join);
+                        std::mem::swap(cap, &mut next.cap); std::mem::swap(primary_file_path, &mut next.file_path);
+                        std::mem::swap(primary_file, &mut next.file); std::mem::swap(primary_blend, &mut next.blend); std::mem::swap(primary_enabled, &mut next.enabled);
+                        let active = self.active_polycurve.get(&node.id).copied().unwrap_or(0);
+                        self.active_polycurve.insert(node.id, match active { 0 => 1, 1 => 0, _ => active });
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    changed |= ui.checkbox(primary_enabled, "Enabled").changed();
+                    ui.label("Blend"); changed |= Self::enum_dropdown(ui, (node.id, "primary-blend"), primary_blend, &[ ("Over", MergeOperation::Over), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference) ]);
+                });
+                let mut load_primary_path = false;
+                ui.horizontal(|ui| {
+                    ui.label("Curve JSON");
+                    let response = ui.add(egui::TextEdit::singleline(primary_file_path).desired_width(220.0));
+                    changed |= response.changed();
+                    load_primary_path |= response.lost_focus() && !primary_file_path.is_empty();
+                    if ui.small_button("Browse").clicked() { if let Some(path) = rfd::FileDialog::new().add_filter("Craft NURBS", &["json"]).pick_file() { *primary_file_path = path.to_string_lossy().into_owned(); changed = true; load_primary_path = true; } }
+                });
+                if load_primary_path {
+                    match Self::load_polycurve_bundle(primary_file_path) {
+                        Ok((imported, file)) => { *curve = imported; *primary_file = Some(file); *curve_source = CurveSource::Local; changed = true; },
+                        Err(error) => self.status = format!("CurveFile import: {error}"),
+                    }
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Import / Reset from JSON").clicked() {
+                        match Self::load_polycurve_bundle(primary_file_path) {
+                            Ok((imported, file)) => { *curve = imported; *primary_file = Some(file); *curve_source = CurveSource::Local; changed = true; }
+                            Err(error) => self.status = format!("CurveFile import: {error}"),
+                        }
+                    }
+                    if ui.button("Export JSON").clicked() {
+                        match Self::save_polycurve_bundle(primary_file_path, curve, primary_file.as_ref(), *stroke, *stroke_width) {
+                            Ok(()) => self.status = format!("CurveFile saved: {primary_file_path}"),
+                            Err(error) => self.status = format!("CurveFile export: {error}"),
+                        }
+                    }
+                });
+                if let Some(bundle) = primary_file.as_mut() {
+                    ui.weak(format!("Native: {} curves, {} Debris bindings", bundle.curves.len(), bundle.debris.len()));
+                    for binding in &mut bundle.debris {
+                        ui.horizontal(|ui| { ui.label(format!("Debris {} blend", binding.name)); changed |= Self::number_field(ui, (node.id, "db", binding.id.0), &mut binding.blend); });
+                    }
+                }
                 ui.horizontal(|ui| {
                     ui.label("Source");
                     changed |= Self::enum_dropdown(ui, (node.id, "curve-source"), curve_source, &[("Local", CurveSource::Local), ("Input (live)", CurveSource::Input), ("Edited input", CurveSource::EditedInput)]);
@@ -2470,7 +2826,7 @@ impl ComposeCraftApp {
                                 });
                                 let mut own_color = vertex.rgba.is_some();
                                 if ui.checkbox(&mut own_color, "Vertex RGBA").changed() { vertex.rgba = own_color.then_some(*stroke); changed = true; }
-                                if let Some(rgba) = &mut vertex.rgba { changed |= ui.color_edit_button_rgba_unmultiplied(rgba).changed(); }
+                                if let Some(rgba) = &mut vertex.rgba { changed |= Self::straight_vertex_color_button(ui, rgba, true); }
                             });
                         }
                     });
@@ -2499,6 +2855,90 @@ impl ComposeCraftApp {
                             });
                             ui.weak("Output pixels, independent of Viewer zoom. Colored NURBS only.");
                         });
+                    }
+                }
+                let mut modify: Option<(usize, &'static str)> = None;
+                for (index, block) in extra_curves.iter_mut().enumerate() {
+                    egui::CollapsingHeader::new(format!("Curve {} · {}", index+2, block.curve.name)).id_salt((node.id, "poly-extra", index)).default_open(true).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.selectable_label(self.active_polycurve.get(&node.id).copied() == Some(index+1), "Edit onscreen").clicked() { self.active_polycurve.insert(node.id, index+1); }
+                            if ui.small_button("↑").clicked() { modify = Some((index, "up")); }
+                            if ui.small_button("↓").clicked() { modify = Some((index, "down")); }
+                            if ui.small_button("Remove").clicked() { modify = Some((index, "delete")); }
+                            changed |= ui.checkbox(&mut block.enabled, "Enabled").changed();
+                        });
+                        changed |= ui.text_edit_singleline(&mut block.curve.name).changed();
+                        ui.horizontal(|ui| { ui.label("Blend"); changed |= Self::enum_dropdown(ui, (node.id, "extra-blend", index), &mut block.blend, &[("Over",MergeOperation::Over),("Behind",MergeOperation::Behind),("Plus",MergeOperation::Plus),("Multiply",MergeOperation::Multiply),("Screen",MergeOperation::Screen),("Difference",MergeOperation::Difference)]); });
+                        ui.horizontal(|ui| { changed |= ui.checkbox(&mut block.fill_enabled,"Fill").changed(); changed |= ui.color_edit_button_rgba_unmultiplied(&mut block.fill).changed(); });
+                        ui.horizontal(|ui| { changed |= ui.checkbox(&mut block.stroke_enabled,"Stroke").changed(); changed |= ui.color_edit_button_rgba_unmultiplied(&mut block.stroke).changed(); });
+                        ui.horizontal(|ui| { ui.label("Width"); changed |= Self::number_field(ui,(node.id,"extra-width",index),&mut block.stroke_width); });
+                        changed |= Self::enum_dropdown(ui,(node.id,"extra-join",index),&mut block.join,&[("Round",composition_core::StrokeJoin::Round),("Bevel",composition_core::StrokeJoin::Bevel),("Miter",composition_core::StrokeJoin::Miter)]);
+                        let mut colored = block.curve.colored.is_some();
+                        if ui.checkbox(&mut colored,"Colored NURBS").changed() { block.curve.colored = colored.then(|| block.curve.colored.clone().unwrap_or_default()); changed = true; }
+                        let mut load_block_path = false;
+                        ui.horizontal(|ui| {
+                            ui.label("Curve JSON");
+                            let response = ui.add(egui::TextEdit::singleline(&mut block.file_path).desired_width(190.0));
+                            changed |= response.changed();
+                            load_block_path |= response.lost_focus() && !block.file_path.is_empty();
+                            if ui.small_button("Browse").clicked() { if let Some(path) = rfd::FileDialog::new().add_filter("Craft NURBS", &["json"]).pick_file() { block.file_path = path.to_string_lossy().into_owned(); changed = true; load_block_path = true; } }
+                        });
+                        if load_block_path {
+                            match Self::load_polycurve_bundle(&block.file_path) {
+                                Ok((curve, file)) => { block.curve = curve; block.file = Some(file); changed = true; },
+                                Err(error) => self.status = format!("CurveFile import: {error}"),
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Import / Reset").clicked() { match Self::load_polycurve_bundle(&block.file_path) { Ok((curve, file)) => { block.curve = curve; block.file = Some(file); changed = true; }, Err(error) => self.status = format!("CurveFile: {error}") } }
+                            if ui.button("Export JSON").clicked() { match Self::save_polycurve_bundle(&block.file_path,&block.curve,block.file.as_ref(),block.stroke,block.stroke_width) { Ok(()) => self.status = format!("CurveFile saved: {}",block.file_path), Err(error) => self.status = format!("CurveFile: {error}") } }
+                        });
+                        if let Some(file) = block.file.as_mut() {
+                            ui.weak(format!("Native: {} curves, {} Debris bindings",file.curves.len(),file.debris.len()));
+                            for binding in &mut file.debris { ui.horizontal(|ui| { ui.label(format!("{} blend",binding.name)); changed |= Self::number_field(ui,(node.id,"extra-debris",index,binding.id.0),&mut binding.blend); }); }
+                        }
+                        egui::CollapsingHeader::new("Vertices").id_salt((node.id,"extra-vertices",index)).show(ui, |ui| {
+                            for (v, vertex) in block.curve.vertices.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("{}",v+1));
+                                    changed |= Self::number_field(ui,(node.id,"ev",index,v,"x"),&mut vertex.point[0]);
+                                    changed |= Self::number_field(ui,(node.id,"ev",index,v,"y"),&mut vertex.point[1]);
+                                    changed |= Self::number_field(ui,(node.id,"ew",index,v),&mut vertex.weight);
+                                });
+                            }
+                        });
+                    });
+                }
+                if let Some((index, action)) = modify {
+                    let old_active = self.active_polycurve.get(&node.id).copied().unwrap_or(0);
+                    match action {
+                        "delete" => {
+                            extra_curves.remove(index);
+                            self.active_polycurve.insert(node.id, if old_active == index + 1 { 0 } else if old_active > index + 1 { old_active - 1 } else { old_active });
+                            changed = true;
+                        },
+                        "up" if index == 0 => {
+                            let next = &mut extra_curves[0];
+                            std::mem::swap(curve, &mut next.curve);
+                            std::mem::swap(fill, &mut next.fill); std::mem::swap(stroke, &mut next.stroke);
+                            std::mem::swap(fill_enabled, &mut next.fill_enabled); std::mem::swap(stroke_enabled, &mut next.stroke_enabled);
+                            std::mem::swap(stroke_width, &mut next.stroke_width); std::mem::swap(join, &mut next.join);
+                            std::mem::swap(cap, &mut next.cap); std::mem::swap(primary_file_path, &mut next.file_path);
+                            std::mem::swap(primary_file, &mut next.file); std::mem::swap(primary_blend, &mut next.blend); std::mem::swap(primary_enabled, &mut next.enabled);
+                            self.active_polycurve.insert(node.id, match old_active { 0 => 1, 1 => 0, _ => old_active });
+                            changed = true;
+                        },
+                        "up" => {
+                            extra_curves.swap(index,index-1);
+                            self.active_polycurve.insert(node.id, if old_active == index+1 { index } else if old_active == index { index+1 } else { old_active });
+                            changed = true;
+                        },
+                        "down" if index+1 < extra_curves.len() => {
+                            extra_curves.swap(index,index+1);
+                            self.active_polycurve.insert(node.id, if old_active == index+1 { index+2 } else if old_active == index+2 { index+1 } else { old_active });
+                            changed = true;
+                        },
+                        _ => {},
                     }
                 }
                 changed |= Self::generator_properties(ui, node.id, options);
@@ -2681,6 +3121,53 @@ impl ComposeCraftApp {
             self.command("graph.container.resize", json!({"id":node.id,"inputs":inputs,"outputs":outputs}));
         }
         if changed { self.command("graph.set_op", json!({"id":node.id,"op":operation})); }
+        let frame = self.timeline_channel.frame();
+        let context_frame = frame;
+        let time = self.timeline_channel.time();
+        let frame = self.render_frame_for_timeline(frame);
+        let root_fields = self.controller.lock().expect("controller lock").graph().context_fields().clone();
+        let context = composition_core::ContextNode::new(context_frame, time, root_fields).ok();
+        let clipboard_id = egui::Id::unique("parameter-clipboard");
+        let clipboard = ui.ctx().data_mut(|data| data.get_temp::<(String, Value, String)>(clipboard_id));
+        let scope = self.container_scope_key();
+        egui::CollapsingHeader::new("Bindings").id_salt((node.id,"bindings")).default_open(true).show(ui, |ui| {
+            let mut parameters = node.parameter_values_at(frame);
+            if let NodeOp::AnimCurve { splines, .. } = &node.op { for spline in splines { parameters.insert(spline.name.clone(), json!(0.0)); } }
+            for (name, value) in parameters {
+                if !composition_core::bindable(&value) { continue; }
+                let output = matches!(&node.op, NodeOp::AnimCurve { splines, .. } if splines.iter().any(|s| s.name == name));
+                let evaluated = context.as_ref().and_then(|ctx| graph.resolved_parameter(node.id, &name, frame, ctx)).unwrap_or_else(||value.clone());
+                let mut binding = node.bindings.get(&name).cloned().unwrap_or_default();
+                let row = ui.horizontal(|ui| {
+                    ui.label(&name);
+                    if output { ui.label(evaluated.to_string()); } else {
+                        if ui.text_edit_singleline(&mut binding).changed() {
+                            self.command("graph.binding.set", json!({"id":node.id,"name":name,"binding":binding}));
+                        }
+                    }
+                }).response;
+                row.interact(Sense::click()).context_menu(|ui| {
+                    if ui.button("Copy parameter").clicked() {
+                        ui.ctx().data_mut(|data| data.insert_temp(clipboard_id,(format!("{}.{}",node.name,name), evaluated.clone(),scope.clone())));
+                        ui.close();
+                    }
+                    let pasted = clipboard.as_ref().and_then(|(_,v,_)|composition_core::coerce_parameter(v,&value));
+                    if ui.add_enabled(!output && pasted.is_some(), egui::Button::new("Paste value")).clicked() {
+                        if let Some(value) = pasted { self.command("node.parameter.set",json!({"id":node.id,"name":name,"value":value,"frame":frame,"clear_binding":true})); }
+                        ui.close();
+                    }
+                    let provider = clipboard.as_ref().filter(|(path,_,source_scope)| path.starts_with('$') || source_scope == &scope);
+                    if ui.add_enabled(!output && provider.is_some(),egui::Button::new("Paste binding")).clicked() {
+                        if let Some((path,_,_)) = provider { self.command("graph.binding.set",json!({"id":node.id,"name":name,"binding":path})); }
+                        ui.close();
+                    }
+                    if ui.add_enabled(!output && !binding.is_empty(),egui::Button::new("Remove binding")).clicked() {
+                        self.command("graph.binding.set",json!({"id":node.id,"name":name,"binding":""})); ui.close();
+                    }
+                });
+            }
+            ui.weak("Bindings: Node.parameter, $context, component list (a.x, b.y), or node name (x/y/z/w; red/green/blue/alpha or r/g/b/a). Right-click to copy/paste.");
+        });
         if !node.inputs.is_empty() {
             ui.separator();
             ui.heading("Connections");
@@ -2754,6 +3241,16 @@ impl ComposeCraftApp {
         destination.translate(-origin * scale)
     }
 
+    fn viewer_space_action(held: bool, space_pressed: bool, space_down: bool, eligible: bool) -> ViewerSpaceAction {
+        if held {
+            if space_down { ViewerSpaceAction::None } else { ViewerSpaceAction::Stop }
+        } else if eligible && space_pressed && space_down {
+            ViewerSpaceAction::Start
+        } else {
+            ViewerSpaceAction::None
+        }
+    }
+
     fn viewer_shortcut_target(graph: &Graph, index: usize) -> Option<NodeId> {
         graph.nodes().iter().filter(|node| matches!(node.op, NodeOp::Viewer)).nth(index).map(|node| node.id)
     }
@@ -2805,7 +3302,15 @@ impl ComposeCraftApp {
 
     fn apply_onscreen_change(&mut self, node_id: NodeId, parameter: &str, value: Value, dragged: bool) {
         let Some(node) = self.snapshot().node(node_id).cloned() else { return; };
-        let Some(current) = Self::onscreen_parameter_value(&node.op, parameter) else { return; };
+        let current = {
+            let frame = self.timeline_channel.frame();
+            self.controller.lock().ok().and_then(|controller| controller.preview_graph(frame).ok()).and_then(|graph| {
+                let graph = if self.container_path.is_empty() { graph } else { graph.scoped(&self.container_path).ok()? };
+                let context = composition_core::ContextNode::new(frame, self.timeline_channel.time(), graph.context_fields().clone()).ok()?;
+                graph.resolved_operation(node_id, frame, &context).ok().and_then(|op| Self::onscreen_parameter_value(&op, parameter))
+            }).or_else(|| Self::onscreen_parameter_value(&node.op, parameter))
+        };
+        let Some(current) = current else { return; };
         if dragged {
             let same = self.onscreen_drag.as_ref().is_some_and(|state| state.node == node_id && state.parameter == parameter);
             if !same { self.onscreen_drag = Some(OnscreenDrag { node: node_id, parameter: parameter.to_owned(), expected: current.clone(), rejected: false }); }
@@ -2954,6 +3459,83 @@ impl ComposeCraftApp {
         (weight * 2.0_f64.powf(-f64::from(vertical_delta) / 80.0)).clamp(1e-100, 1e100)
     }
 
+    fn curve_picker_position(viewport: Rect, requested: Pos2, count: usize) -> Pos2 {
+        let width = 178.0_f32.min(viewport.width().max(0.0));
+        let height = (41.0 + 23.0 * count.min(9) as f32).min(viewport.height().max(0.0));
+        Pos2::new(
+            requested.x.clamp(viewport.left(), (viewport.right() - width).max(viewport.left())),
+            requested.y.clamp(viewport.top(), (viewport.bottom() - height).max(viewport.top())),
+        )
+    }
+
+    fn viewer_polycurve_picker(&mut self, ui: &mut egui::Ui, viewport: Rect) {
+        let Some(id) = self.selected else { return; };
+        let graph = self.snapshot();
+        let Some(node) = graph.node(id) else { return; };
+        if node.disabled { return; }
+        let NodeOp::PolyCurve { primary_enabled, primary_file_path, extra_curves, .. } = &node.op else { return; };
+        let mut entries = Vec::with_capacity(extra_curves.len() + 1);
+        let title = |index: usize, path: &str| {
+            let filename = std::path::Path::new(path).file_stem().and_then(|name| name.to_str()).filter(|name| !name.is_empty());
+            match filename { Some(name) => format!("{} · {}", index + 1, name), None => format!("Curve {}", index + 1) }
+        };
+        entries.push((*primary_enabled, title(0, primary_file_path)));
+        for (i, block) in extra_curves.iter().enumerate() { entries.push((block.enabled, title(i + 1, &block.file_path))); }
+        let selected = self.active_polycurve.get(&id).copied().unwrap_or(0).min(entries.len() - 1);
+        let default = Pos2::new(viewport.right() - 196.0, viewport.top() + 12.0);
+        let current = self.viewer_curve_picker_positions.get(&id).copied().unwrap_or(default);
+        let position = Self::curve_picker_position(viewport, current, entries.len());
+        let mut clicked = None;
+        let mut shift_drag = Vec2::ZERO;
+        let content_width = (viewport.width() - 12.0).clamp(1.0, 166.0);
+        let list_height = (viewport.height() - 41.0).clamp(1.0, 207.0);
+        let ctx = ui.ctx().clone();
+        egui::Area::new(egui::Id::new(("viewer-polycurve-picker", id)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(position)
+            .movable(false)
+            .show(&ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(Color32::from_rgba_unmultiplied(33, 35, 38, 242))
+                    .stroke(Stroke::new(1.0, Color32::from_gray(95)))
+                    .corner_radius(egui::CornerRadius::same(5))
+                    .inner_margin(6.0)
+                    .show(ui, |ui| {
+                        ui.set_width(content_width);
+                        let (header, response) = ui.allocate_exact_size(Vec2::new(content_width, 21.0), Sense::click_and_drag());
+                        ui.painter().text(header.left_center() + Vec2::new(4.0, 0.0), egui::Align2::LEFT_CENTER, format!("Curves ({})", entries.len()), FontId::proportional(12.0), Color32::WHITE);
+                        if response.dragged() && ctx.input(|input| input.modifiers.shift) { shift_drag = ctx.input(|input| input.pointer.delta()); }
+                        response.on_hover_text("Shift + drag to move the curve list");
+                        ui.separator();
+                        egui::ScrollArea::vertical().max_height(list_height).show(ui, |ui| {
+                            for (index, (enabled, label)) in entries.iter().enumerate() {
+                                let (rect, response) = ui.allocate_exact_size(Vec2::new(content_width, 22.0), Sense::click_and_drag());
+                                if index == selected { ui.painter().rect_filled(rect, egui::CornerRadius::same(3), Color32::from_rgb(55, 88, 109)); }
+                                ui.painter().circle_filled(rect.left_center() + Vec2::new(9.0, 0.0), 3.5, if *enabled { Color32::from_rgb(137, 216, 158) } else { Color32::from_gray(115) });
+                                let label_color = if *enabled { Color32::WHITE } else { Color32::from_gray(156) };
+                                let label = if *enabled { label.clone() } else { format!("{label} (off)") };
+                                ui.painter().text(rect.left_center() + Vec2::new(19.0, 0.0), egui::Align2::LEFT_CENTER, label, FontId::proportional(12.0), label_color);
+                                if response.clicked() { clicked = Some(index); }
+                                if response.dragged() && ctx.input(|input| input.modifiers.shift) { shift_drag = ctx.input(|input| input.pointer.delta()); }
+                                response.on_hover_text("Click: edit this curve · Shift + drag: move the list");
+                            }
+                        });
+                    });
+            });
+        if let Some(index) = clicked.filter(|index| *index != selected) {
+            self.active_polycurve.insert(id, index);
+            self.drawing_color_target = None;
+            self.drawing_weight_drag = None;
+            self.drawing_add_positions.remove(&id);
+            ctx.request_repaint();
+        }
+        if shift_drag != Vec2::ZERO {
+            let moved = Self::curve_picker_position(viewport, position + shift_drag, entries.len());
+            self.viewer_curve_picker_positions.insert(id, moved);
+            ctx.request_repaint();
+        }
+    }
+
     fn drawing_onscreen(&mut self, ui: &mut egui::Ui, viewport: Rect, destination: Rect, scale: f32, node: &Node) {
         if !ui.ctx().input(|input| input.pointer.primary_down()) { self.drawing_weight_drag = None; }
         let mut operation = node.op.clone();
@@ -2983,7 +3565,7 @@ impl ComposeCraftApp {
                     else { painter.circle_filled(to_screen(vertex.point), 3.0, Color32::WHITE); }
                     let (moved, double, secondary) = Self::drawing_point(ui, viewport, destination, scale, node.id, index, &mut vertex.point, yellow);
                     changed |= moved;
-                    if double && (*mode != composition_core::RampMode::Conical || index >= 2) { self.drawing_color_target = Some((node.id, index)); self.drawing_color_anchor = Some(to_screen(vertex.point) + Vec2::new(18.0, 12.0)); }
+                    if double && (*mode != composition_core::RampMode::Conical || index >= 2) { self.drawing_color_target = Some((node.id, 0, index)); self.drawing_color_anchor = Some(to_screen(vertex.point) + Vec2::new(18.0, 12.0)); }
                     if secondary && index >= 2 { remove = Some(index - 2); }
                 }
                 if let Some(index) = remove {
@@ -3000,7 +3582,15 @@ impl ComposeCraftApp {
                     }
                 }
             }
-            NodeOp::PolyCurve { curve, curve_source, fill_enabled, stroke_enabled, fill, stroke, .. } => {
+            NodeOp::PolyCurve { curve, curve_source, extra_curves, fill_enabled, stroke_enabled, fill, stroke, .. } => {
+                let active = self.active_polycurve.get(&node.id).copied().unwrap_or(0).min(extra_curves.len());
+                let (curve, fill_enabled, stroke_enabled, fill, stroke) = if active == 0 {
+                    (curve, fill_enabled, stroke_enabled, fill, stroke)
+                } else {
+                    let block = &mut extra_curves[active - 1];
+                    (&mut block.curve, &mut block.fill_enabled, &mut block.stroke_enabled, &mut block.fill, &mut block.stroke)
+                };
+                let input_only = active == 0 && *curve_source == CurveSource::Input;
                 let anchor = curve.vertices.iter().map(|v| to_screen(v.point)).fold(Pos2::new(f32::INFINITY, f32::INFINITY), |a,b| Pos2::new(a.x.min(b.x), a.y.min(b.y)));
                 let pair = *fill_enabled && *stroke_enabled;
                 let horizontal = viewport.width() >= 174.0;
@@ -3009,7 +3599,7 @@ impl ComposeCraftApp {
                 let anchor = Pos2::new((anchor.x+12.0).clamp(viewport.left(), (viewport.right()-width).max(viewport.left())), (anchor.y-30.0).clamp(viewport.top(), (viewport.bottom()-height).max(viewport.top())));
                 if *fill_enabled { changed |= self.drawing_color_swatch(ui, viewport, node.id, "Fill", anchor, fill); }
                 if *stroke_enabled { let offset = if !pair { Vec2::ZERO } else if horizontal { Vec2::new(88.0,0.0) } else { Vec2::new(0.0,28.0) }; changed |= self.drawing_color_swatch(ui, viewport, node.id, "Stroke", anchor+offset, stroke); }
-                if *curve_source == CurveSource::Input {
+                if input_only {
                     if changed && self.command("graph.set_op", json!({"id":node.id,"op":operation.clone()})).is_some() { self.dirty = true; }
                     return;
                 }
@@ -3041,10 +3631,10 @@ impl ComposeCraftApp {
                             if vertex.point != next { vertex.point = next; changed = true; }
                         } }
                     }
-                    if curve.colored.is_some() || vertex.rgba.is_some() { painter.circle_filled(to_screen(vertex.point), 3.0, { let rgba = vertex.rgba.unwrap_or(*stroke); Color32::from_rgba_unmultiplied((Self::display_srgb(rgba[0])*255.0) as u8,(Self::display_srgb(rgba[1])*255.0) as u8,(Self::display_srgb(rgba[2])*255.0) as u8,(rgba[3].clamp(0.0,1.0)*255.0) as u8) }); }
+                    if curve.colored.is_some() || vertex.rgba.is_some() { painter.circle_filled(to_screen(vertex.point), 3.0, { let rgba = vertex.rgba.unwrap_or(*stroke); Color32::from_rgb((Self::display_srgb(rgba[0])*255.0) as u8,(Self::display_srgb(rgba[1])*255.0) as u8,(Self::display_srgb(rgba[2])*255.0) as u8) }); }
                     if response.double_clicked() {
                         if ctrl && nurbs { vertex.corner = !vertex.corner; topology_changed = true; changed = true; }
-                        else if !ctrl { self.drawing_color_target = Some((node.id,index)); self.drawing_color_anchor = Some(screen + Vec2::new(18.0,12.0)); }
+                        else if !ctrl { self.drawing_color_target = Some((node.id,active,index)); self.drawing_color_anchor = Some(screen + Vec2::new(18.0,12.0)); }
                     }
                     if response.secondary_clicked() { remove = Some(index); }
                     response.on_hover_text(format!("Vertex {} · weight {:.4}\nDouble click: color · Ctrl+double click: corner · Ctrl+drag: weight",index+1,vertex.weight));
@@ -3073,27 +3663,72 @@ impl ComposeCraftApp {
         if changed && self.command("graph.set_op", json!({"id":node.id,"op":operation})).is_some() { self.dirty = true; }
     }
 
+    // PolyCurve/Ramp vertex colors are authored as straight linear RGBA.
+    // Editing an alpha channel must never rederive RGB from premultiplied pixels:
+    // at alpha = 0 that would irreversibly discard the control's hidden color.
+    fn apply_straight_rgba_edit(rgba: &mut [f32; 4], rgb: Option<[f32; 3]>, alpha: Option<f32>) -> bool {
+        let previous = *rgba;
+        if let Some(rgb) = rgb { rgba[..3].copy_from_slice(&rgb); }
+        if let Some(alpha) = alpha { rgba[3] = alpha.clamp(0.0, 1.0); }
+        *rgba != previous
+    }
+
+    fn straight_vertex_color_button(ui: &mut egui::Ui, rgba: &mut [f32; 4], show_alpha: bool) -> bool {
+        // Always present an opaque color swatch. Its appearance and editable RGB
+        // must not become black when the independent alpha slider reaches zero.
+        let mut rgb = [rgba[0], rgba[1], rgba[2]];
+        let mut changed = false;
+        if ui.color_edit_button_rgb(&mut rgb).changed() {
+            changed |= Self::apply_straight_rgba_edit(rgba, Some(rgb), None);
+        }
+        if show_alpha {
+            let mut alpha = rgba[3];
+            if ui.add(egui::DragValue::new(&mut alpha).speed(0.01).range(0.0..=1.0).prefix("A ")).changed() {
+                changed |= Self::apply_straight_rgba_edit(rgba, None, Some(alpha));
+            }
+        }
+        changed
+    }
+
     fn drawing_color_window(&mut self, ctx: &egui::Context) {
-        let Some((id, index)) = self.drawing_color_target else { return; };
+        let Some((id, layer, index)) = self.drawing_color_target else { return; };
         let Some(node) = self.snapshot().node(id).cloned() else { self.drawing_color_target = None; return; };
         let mut op = node.op;
         let mut rgba = match &op {
             NodeOp::Ramp { gradient, .. } => match index { 0 => Some(gradient.start.rgba), 1 => Some(gradient.end.rgba), _ => gradient.vertices.get(index-2).map(|v| v.rgba) },
-            NodeOp::PolyCurve { curve, curve_source, stroke, .. } if *curve_source != CurveSource::Input => curve.vertices.get(index).map(|v| v.rgba.unwrap_or(*stroke)),
+            NodeOp::PolyCurve { curve, curve_source, extra_curves, stroke, .. } if layer > 0 || *curve_source != CurveSource::Input => {
+                if layer == 0 { curve.vertices.get(index).map(|v| v.rgba.unwrap_or(*stroke)) }
+                else { extra_curves.get(layer-1).and_then(|block| block.curve.vertices.get(index).map(|v| v.rgba.unwrap_or(block.stroke))) }
+            },
             _ => None,
         };
         let Some(ref mut rgba) = rgba else { self.drawing_color_target = None; return; };
         let mut open = true;
         let mut changed = false;
-        let mut window = egui::Window::new(format!("Vertex {} RGBA", index+1)).id(egui::Id::unique(("drawing-vertex-color",id,index))).open(&mut open).resizable(false);
+        let mut window = egui::Window::new(format!("Vertex {} RGBA", index+1)).id(egui::Id::unique(("drawing-vertex-color",id,layer,index))).open(&mut open).resizable(false);
         if let Some(position) = self.drawing_color_anchor.take() { window = window.current_pos(position); }
         window.show(ctx, |ui| {
-            changed |= ui.color_edit_button_rgba_unmultiplied(rgba).changed();
-            for (channel, value) in ["R", "G", "B", "A"].into_iter().zip(rgba.iter_mut()) { ui.horizontal(|ui| { ui.label(channel); changed |= ui.add(egui::Slider::new(value, 0.0..=1.0)).changed(); }); }
+            changed |= Self::straight_vertex_color_button(ui, rgba, false);
+            for (index, channel) in ["R", "G", "B", "A"].into_iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(channel);
+                    let mut value = rgba[index];
+                    if ui.add(egui::Slider::new(&mut value, 0.0..=1.0)).changed() {
+                        let edit = if index == 3 { (None, Some(value)) } else {
+                            let mut rgb = [rgba[0], rgba[1], rgba[2]];
+                            rgb[index] = value;
+                            (Some(rgb), None)
+                        };
+                        changed |= Self::apply_straight_rgba_edit(rgba, edit.0, edit.1);
+                    }
+                });
+            }
+            ui.weak("RGB is preserved at A = 0; alpha only changes visibility.");
         });
         if changed { match &mut op {
             NodeOp::Ramp { gradient, .. } => { let vertex = match index { 0 => &mut gradient.start, 1 => &mut gradient.end, _ => &mut gradient.vertices[index-2] }; vertex.rgba = *rgba; }
-            NodeOp::PolyCurve { curve, .. } => {
+            NodeOp::PolyCurve { curve, extra_curves, .. } => {
+                let curve = if layer == 0 { curve } else { &mut extra_curves[layer-1].curve };
                 curve.vertices[index].rgba = Some(*rgba);
                 if curve.mode == CurveMode::Nurbs && curve.colored.is_none() { curve.colored = Some(Default::default()); }
             }
@@ -3106,11 +3741,21 @@ impl ComposeCraftApp {
     fn onscreen_controls(&mut self, ui: &mut egui::Ui, image_viewport: Rect, destination: Rect, scale: f32) {
         let Some(node_id) = self.selected else { return; };
         let graph = self.snapshot();
-        let Some(node) = graph.node(node_id) else { return; };
+        let Some(mut node) = graph.node(node_id).cloned() else { return; };
         if node.disabled { return; }
         if scale <= 0.0 { return; }
+        if !node.bindings.is_empty() {
+            let frame = self.timeline_channel.frame();
+            if let Ok(controller) = self.controller.lock() {
+                if let Ok(graph) = controller.preview_graph(frame).and_then(|graph| if self.container_path.is_empty() { Ok(graph) } else { graph.scoped(&self.container_path).map_err(|error| error.to_string()) }) {
+                    if let Ok(context) = composition_core::ContextNode::new(frame, self.timeline_channel.time(), graph.context_fields().clone()) {
+                        if let Ok(resolved) = graph.resolved_operation(node.id, frame, &context) { node.op = resolved; }
+                    }
+                }
+            }
+        }
         if node.op.generator_options().is_some() {
-            self.drawing_onscreen(ui, image_viewport, destination, scale, node);
+            self.drawing_onscreen(ui, image_viewport, destination, scale, &node);
             return;
         }
         let controls = node.op.onscreen_controls();
@@ -3435,6 +4080,19 @@ impl ComposeCraftApp {
         });
         ui.separator();
         let (viewport, response) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let space_start_allowed = Self::canvas_owns_pointer(ui, viewport) && !ui.ctx().egui_wants_keyboard_input();
+        let (space_pressed, space_down, no_modifiers) = ui.ctx().input(|input| (
+            input.key_pressed(egui::Key::Space),
+            input.key_down(egui::Key::Space),
+            !input.modifiers.ctrl && !input.modifiers.alt && !input.modifiers.shift && !input.modifiers.command,
+        ));
+        if Self::viewer_space_action(self.viewer_space_held, space_pressed, space_down, space_start_allowed && no_modifiers) == ViewerSpaceAction::Start {
+            self.viewer_space_held = true;
+            self.playing = true;
+            self.play_direction = 1;
+            self.last_playback_step = Instant::now();
+            ui.ctx().request_repaint();
+        }
         if response.hovered() && !ui.ctx().egui_wants_keyboard_input() {
             let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9, egui::Key::Num0];
             let pressed_index = ui.ctx().input(|input| {
@@ -3513,6 +4171,7 @@ impl ComposeCraftApp {
                 }
             }
         }
+        self.viewer_polycurve_picker(ui, image_viewport);
         self.onscreen_controls(ui, image_viewport, full_destination, display_scale);
         self.timeline_overlay(ui, viewport);
     }
@@ -3567,8 +4226,9 @@ impl ComposeCraftApp {
             if next <= tick { break; }
             tick = next;
         }
-        let marker = x_at(self.timeline_channel.frame().clamp(first, last));
-        painter.text(Pos2::new(marker + 7.0, ruler.top() + 4.0), egui::Align2::LEFT_TOP, self.timeline_channel.frame().to_string(), FontId::monospace(9.0), Color32::from_rgb(255, 190, 84));
+        let time = self.timeline_channel.time();
+        let marker = inner.left() + ((time.clamp(f64::from(first), f64::from(last))-f64::from(first))/f64::from(last-first)) as f32 * inner.width();
+        painter.text(Pos2::new(marker + 7.0, ruler.top() + 4.0), egui::Align2::LEFT_TOP, if time.fract()==0.0 {format!("{time:.0}")} else {format!("{time:.3}")}, FontId::monospace(9.0), Color32::from_rgb(255, 190, 84));
         if let Some(pointer) = ui.ctx().pointer_hover_pos().filter(|pointer| ruler.contains(*pointer)) {
             let candidate = (first as f32 + (pointer.x - inner.left()).clamp(0.0, inner.width()) / inner.width() * frames).round() as i32;
             let x = x_at(candidate);
@@ -3609,8 +4269,19 @@ impl ComposeCraftApp {
         if initial_frame != self.timeline_channel.frame() { self.dirty = true; }
     }
 
+    fn timeline_position_changed(&mut self) {
+        if let Ok(mut controller) = self.controller.lock() { controller.execute("tweak.clear", &Value::Null).ok(); }
+        self.cancel_viewer_render();
+        self.viewer_failure_gate.clear();
+        self.dirty = true;
+    }
+
     fn set_timeline_frame(&mut self, frame: i32) {
-        if self.timeline_channel.set_frame(frame) { self.dirty = true; }
+        if self.timeline_channel.set_frame(frame) { self.timeline_position_changed(); }
+    }
+
+    fn set_timeline_time(&mut self, time: f64) {
+        if self.timeline_channel.set_time(time) { self.timeline_position_changed(); }
     }
 
     fn bind_node_timeline(&mut self, node: NodeId) -> FrameChanged {
@@ -3776,6 +4447,7 @@ impl ComposeCraftApp {
             NodeOp::ImageInput => "Image Input",
             NodeOp::Read { .. } => "Read",
             NodeOp::Exposure { .. } => "Exposure",
+            NodeOp::AnimCurve { .. } => "AnimCurve",
             NodeOp::Invert => "Invert",
             NodeOp::Pan { .. } => "Pan",
             NodeOp::Crop { .. } => "Crop",
@@ -3836,8 +4508,10 @@ impl ComposeCraftApp {
     fn curve_tune(&mut self, ui: &mut egui::Ui, id: NodeId) {
         let Some(node) = self.snapshot().node(id).cloned() else { return; };
         let mut op = node.op;
-        let NodeOp::PolyCurve { curve, curve_source, .. } = &mut op else { return; };
-        if *curve_source == CurveSource::Input { ui.weak("Edit input copy to tune the incoming curve."); return; }
+        let NodeOp::PolyCurve { curve, curve_source, extra_curves, .. } = &mut op else { return; };
+        let active = self.active_polycurve.get(&id).copied().unwrap_or(0).min(extra_curves.len());
+        if active == 0 && *curve_source == CurveSource::Input { ui.weak("Edit input copy to tune the incoming curve."); return; }
+        let curve = if active == 0 { curve } else { &mut extra_curves[active - 1].curve };
         let Some(style) = &mut curve.colored else { return; };
         let domains = [("Parameter", Domain::Parameter),("Arc length",Domain::Length)];
         let mut changed = false;
@@ -3856,6 +4530,33 @@ impl ComposeCraftApp {
         if changed && self.command("graph.set_op",json!({"id":id,"op":op})).is_some() { self.dirty = true; }
     }
 
+    fn load_polycurve_bundle(path: &str) -> Result<(composition_core::PolyData, composition_core::CurveFile), String> {
+        let contents = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+        composition_core::parse_polycurve_bundle_json(&contents)
+    }
+
+    fn save_polycurve_bundle(path: &str, curve: &composition_core::PolyData, source: Option<&composition_core::CurveFile>, stroke: [f32; 4], width: f32) -> Result<(), String> {
+        let payload = composition_core::encode_polycurve_bundle_json(curve, source, stroke, width)?;
+        let destination = std::path::Path::new(path);
+        let parent = destination.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        let filename = destination.file_name().ok_or("Curve JSON path must name a file")?;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|error| error.to_string())?.as_nanos();
+        let temporary = parent.join(format!(".{}.{}-{}.tmp", filename.to_string_lossy(), std::process::id(), stamp));
+        let mut handle = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary).map_err(|error| error.to_string())?;
+        use std::io::Write;
+        if let Err(error) = handle.write_all(payload.as_bytes()).and_then(|_| handle.sync_all()) {
+            drop(handle);
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error.to_string());
+        }
+        drop(handle);
+        if let Err(error) = std::fs::rename(&temporary, destination) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(format!("Curve JSON file was not replaced: {error}"));
+        }
+        Ok(())
+    }
+
     fn generator_properties(ui: &mut egui::Ui, id: NodeId, options: &mut composition_core::GeneratorOptions) -> bool {
         let mut changed = ui.checkbox(&mut options.use_crop, "Use input Crop").changed();
         changed |= ui.checkbox(&mut options.apply, "Apply to input").changed();
@@ -3864,7 +4565,7 @@ impl ComposeCraftApp {
         changed
     }
 
-    fn enum_dropdown<T: Copy + PartialEq>(ui: &mut egui::Ui, id: (NodeId, &'static str), value: &mut T, options: &[(&str, T)]) -> bool {
+    fn enum_dropdown<T: Copy + PartialEq>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, value: &mut T, options: &[(&str, T)]) -> bool {
         let label = options.iter().find(|(_, option)| *option == *value).map(|(name, _)| *name).unwrap_or("Choose");
         let mut changed = false;
         egui::ComboBox::from_id_salt(id).selected_text(label).show_ui(ui, |ui| {
@@ -3891,6 +4592,7 @@ impl ComposeCraftApp {
             "grade" => serde_json::to_value(NodeOp::grade_default()).expect("grade defaults"),
             "color_correct" => serde_json::to_value(NodeOp::color_correct_default()).expect("color defaults"),
             "exposure" => json!({"kind":"exposure","stops":0.0}),
+            "anim_curve" => json!({"kind":"anim_curve","time":0.0,"splines":[composition_core::AnimSpline::default()]}),
             "invert" => json!({"kind":"invert"}),
             "pan" => serde_json::to_value(NodeOp::pan_default()).expect("pan defaults"),
             "crop" => serde_json::to_value(NodeOp::crop_default()).expect("crop defaults"),
@@ -3912,7 +4614,7 @@ impl ComposeCraftApp {
             }
             _ => return None,
         };
-        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "fit" => "Fit", "merge" => "Merge", "grade" => "Grade", "exposure" => "Exposure", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Ramp", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
+        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "fit" => "Fit", "merge" => "Merge", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Ramp", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
         Some((label, op))
     }
 
@@ -3941,9 +4643,10 @@ impl ComposeCraftApp {
 
     fn create_after_or_replace(&mut self, original: NodeId, kind: &str, replace: bool) {
         let Some((label, op)) = self.node_template(kind) else { return };
+        if kind == "anim_curve" { self.add_node(label,op); return; }
         if replace {
             if self.command("graph.replace", json!({"id":original,"op":op})).is_some() {
-                self.selected = Some(original);
+                self.select_only(original);
                 self.node_ports.remove(&original);
             }
         } else {
@@ -3956,7 +4659,7 @@ impl ComposeCraftApp {
             if let Some(result) = self.command(method, args) {
                 if let Some(id) = result["id"].as_u64() {
                     graph_layout::place_below(&before, &mut self.node_positions, original, id, height);
-                    self.selected = Some(id);
+                    self.select_only(id);
                 }
             }
         }
@@ -4031,51 +4734,126 @@ impl ComposeCraftApp {
         self.viewer_pan = Vec2::ZERO;
     }
 
-    fn frame_nodes(&mut self) {
+    fn select_only(&mut self, id: NodeId) {
+        self.selected_nodes.clear();
+        self.selected_nodes.insert(id);
+        self.selected = Some(id);
+    }
+
+    fn clear_selection(&mut self) {
+        self.selected = None;
+        self.selected_nodes.clear();
+    }
+
+    fn selection_with_modifiers(base: &HashSet<NodeId>, clicked: &HashSet<NodeId>, modifiers: egui::Modifiers) -> HashSet<NodeId> {
+        if modifiers.ctrl || modifiers.command { return base.symmetric_difference(clicked).copied().collect(); }
+        if modifiers.shift { return base.union(clicked).copied().collect(); }
+        clicked.clone()
+    }
+
+    fn select_node_with_modifiers(&mut self, id: NodeId, modifiers: egui::Modifiers) {
+        self.selected_nodes = Self::selection_with_modifiers(&self.selected_nodes, &HashSet::from([id]), modifiers);
+        self.selected = if self.selected_nodes.contains(&id) { Some(id) } else { self.selected_nodes.iter().copied().min() };
+    }
+
+    fn frame_node_set(&mut self, target: Option<HashSet<NodeId>>) {
+        if target.as_ref().is_some_and(HashSet::is_empty) { return; }
         let graph = self.snapshot();
         let mut bounds: Option<Rect> = None;
         for (index, node) in graph.nodes().iter().enumerate() {
-            if self.selected.is_some() && self.selected != Some(node.id) { continue; }
+            if target.as_ref().is_some_and(|ids| !ids.contains(&node.id)) { continue; }
             let position = self.position(node.id, index);
-            let rect = Rect::from_min_size(position, Vec2::new(168.0, 80.0 + 18.0 * node.inputs.len() as f32));
-            bounds = Some(bounds.map(|existing| existing.union(rect)).unwrap_or(rect));
+            let height = if matches!(node.op, NodeOp::Read { .. } | NodeOp::Ramp { .. }) { 144.0 } else { 80.0 };
+            let width = if matches!(node.op, NodeOp::SdfMeta { .. }) { 168.0_f32.max(node.inputs.len() as f32 * 55.0) } else { 168.0 };
+            let rectangle = Rect::from_min_size(position, Vec2::new(width, height));
+            bounds = Some(bounds.map(|current| current.union(rectangle)).unwrap_or(rectangle));
         }
         if let Some(bounds) = bounds {
             let available = self.graph_size - Vec2::splat(70.0);
-            let scale_x = available.x / bounds.width().max(1.0);
-            let scale_y = available.y / bounds.height().max(1.0);
-            self.graph_zoom = scale_x.min(scale_y).clamp(0.2, 2.0);
+            self.graph_zoom = (available.x / bounds.width().max(1.0)).min(available.y / bounds.height().max(1.0)).clamp(0.15, 4.0);
             self.graph_pan = self.graph_size * 0.5 - bounds.center().to_vec2() * self.graph_zoom;
         }
     }
 
-    fn delete_selected(&mut self) {
-        if let Some(id) = self.selected {
-            self.save_ui_document();
-            if self.command("graph.remove", json!({"id":id})).is_some() {
-                self.history_ui_sync_pending = true;
-                self.selected = None;
-                self.pinned_inspectors.remove(&id);
-                self.inspector_tabs.remove(&id);
-                self.inspector_blocks.retain(|node| *node != id);
-                self.crop_corner_positions.remove(&id);
-                self.drawing_add_positions.remove(&id);
-                self.node_positions.remove(&id);
-                self.onscreen_slider_positions.remove(&id);
-                self.onscreen_ofx_slider_positions.retain(|(node, _), _| *node != id);
-                self.node_ports.remove(&id);
-                self.thumbnail_textures.remove(&id);
-                if self.viewer_node == Some(id) { self.viewer_node = None; }
-                if self.remote_selected_viewer == Some(id) {
-                    self.remote_selected_viewer = None;
-                    self.preview = self.remote_source_preview.clone();
-                    self.viewer_dimensions = self.remote_source_size;
-                    self.viewer_source_area = None;
-                    self.dirty = false;
-                } else if self.effect_session.is_some() && self.remote_selected_viewer.is_some() { self.dirty = true; }
-                self.pending_source = None;
-            }
+    fn frame_nodes(&mut self) { self.frame_node_set(Some(self.selected_nodes.clone())); }
+
+    fn frame_all_nodes(&mut self) { self.frame_node_set(None); }
+
+    fn copy_selected(&mut self, ctx: &egui::Context) {
+        let graph = self.snapshot();
+        let nodes: Vec<_> = graph.nodes().iter().enumerate().filter(|(_, node)| self.selected_nodes.contains(&node.id)).map(|(index, node)| {
+            let position = self.node_positions.get(&node.id).copied().unwrap_or_else(|| Self::default_position(index));
+            json!({"node":node,"position":[position.x,position.y],"ports":self.node_ports.get(&node.id)})
+        }).collect();
+        if nodes.is_empty() { return; }
+        let content = json!({"format":"composecraft/nodes/v1","nodes":nodes});
+        if let Ok(text) = serde_json::to_string(&content) { ctx.copy_text(text); }
+        self.node_clipboard = Some(content);
+        self.paste_generation = 0;
+        self.status = format!("Copied {} node(s)", self.selected_nodes.len());
+    }
+
+    fn paste_selected(&mut self, clipboard_text: Option<&str>, pointer: Option<Pos2>) {
+        let external = clipboard_text.and_then(|text| serde_json::from_str::<Value>(text).ok()).filter(|value| value["format"] == "composecraft/nodes/v1");
+        let contents = if clipboard_text.is_some() { external } else { self.node_clipboard.clone() };
+        let Some(clipboard) = contents else { return; };
+        let Some(entries) = clipboard["nodes"].as_array().filter(|entries| !entries.is_empty()) else { return; };
+        let originals: Vec<Value> = entries.iter().filter_map(|entry| entry.get("node").cloned()).collect();
+        if originals.len() != entries.len() { self.status = "Invalid clipboard node data".into(); return; }
+        let locations: Vec<Pos2> = entries.iter().map(|entry| entry.get("position").and_then(|point| serde_json::from_value::<[f32;2]>(point.clone()).ok()).map(|point| Pos2::new(point[0],point[1])).unwrap_or(Pos2::ZERO)).collect();
+        let source_origin = Pos2::new(locations.iter().map(|point| point.x).fold(f32::INFINITY,f32::min), locations.iter().map(|point| point.y).fold(f32::INFINITY,f32::min));
+        let cursor_origin = pointer.and_then(|pointer| self.graph_canvas.and_then(|canvas| Self::graph_point_under_cursor(canvas, self.graph_pan, self.graph_zoom, pointer)));
+        let default_origin = source_origin + Vec2::new(36.0, 48.0) * (1.0 + self.paste_generation as f32);
+        let target_origin = cursor_origin.unwrap_or(default_origin);
+        self.save_ui_document();
+        let Some(result) = self.command("graph.paste", json!({"nodes":originals})) else { return; };
+        let Some(mapping) = result["mapping"].as_array() else { return; };
+        self.clear_selection();
+        for (entry, location) in entries.iter().zip(locations.iter()) {
+            let Some(old_id) = entry["node"]["id"].as_u64() else { continue; };
+            let Some(new_id) = mapping.iter().find(|pair| pair["old"].as_u64() == Some(old_id)).and_then(|pair| pair["new"].as_u64()) else { continue; };
+            self.node_positions.insert(new_id, target_origin + (*location - source_origin));
+            if let Some(ports) = entry.get("ports").and_then(|value| serde_json::from_value::<NodePorts>(value.clone()).ok()) { self.node_ports.insert(new_id, ports); }
+            self.selected_nodes.insert(new_id);
+            self.selected = Some(new_id);
         }
+        self.paste_generation = self.paste_generation.saturating_add(1);
+        self.history_ui_sync_pending = true;
+        self.save_ui_document();
+        self.status = format!("Pasted {} node(s)", self.selected_nodes.len());
+    }
+
+    fn delete_selected(&mut self) {
+        let graph = self.snapshot();
+        let ids: Vec<_> = graph.nodes().iter().filter(|node| self.selected_nodes.contains(&node.id)).map(|node| node.id).collect();
+        if ids.is_empty() { return; }
+        self.save_ui_document();
+        if self.command("graph.remove_many", json!({"ids":ids})).is_none() { return; }
+        self.history_ui_sync_pending = true;
+        for id in ids {
+            self.pinned_inspectors.remove(&id);
+            self.inspector_tabs.remove(&id);
+            self.inspector_blocks.retain(|node| *node != id);
+            self.crop_corner_positions.remove(&id);
+            self.drawing_add_positions.remove(&id);
+            self.node_positions.remove(&id);
+            self.onscreen_slider_positions.remove(&id);
+            self.onscreen_ofx_slider_positions.retain(|(node, _), _| *node != id);
+            self.viewer_curve_picker_positions.remove(&id);
+            self.node_ports.remove(&id);
+            self.thumbnail_textures.remove(&id);
+            if self.viewer_node == Some(id) { self.viewer_node = None; }
+            if self.remote_selected_viewer == Some(id) {
+                self.remote_selected_viewer = None;
+                self.preview = self.remote_source_preview.clone();
+                self.viewer_dimensions = self.remote_source_size;
+                self.viewer_source_area = None;
+                self.dirty = false;
+            } else if self.effect_session.is_some() && self.remote_selected_viewer.is_some() { self.dirty = true; }
+        }
+        self.clear_selection();
+        self.pending_source = None;
+        self.save_ui_document();
     }
 
     fn toggle_remoting(&mut self) {
@@ -4201,7 +4979,7 @@ impl ComposeCraftApp {
             let graph = self.snapshot();
             for node in graph.nodes() {
                 if node.name.to_lowercase().contains(&self.find_text.to_lowercase()) && ui.button(&node.name).clicked() {
-                    self.selected = Some(node.id);
+                    self.select_only(node.id);
                     self.frame_nodes();
                     self.show_find_node = false;
                 }
@@ -4255,7 +5033,7 @@ impl ComposeCraftApp {
         let mut open = self.show_node_search;
         egui::Window::new("Create Node   Tab").current_pos(self.search_anchor).open(&mut open).show(ctx, |ui| {
             ui.text_edit_singleline(&mut self.node_search);
-            for (label, kind) in [("Read", "read"), ("Write", "write"), ("Background", "background"), ("Checkerboard", "checkerboard"), ("Fit", "fit"), ("Crop", "crop"), ("Shape", "shape"), ("Ramp", "ramp"), ("PolyCurve", "poly_curve"), ("Region", "curve_region"), ("SDF Meta", "sdf_meta"), ("Merge", "merge"), ("Grade", "grade"), ("ColorCorrect", "color_correct"), ("Exposure", "exposure"), ("Invert", "invert"), ("Pan", "pan"), ("Container", "container"), ("Viewer", "viewer"), ("Output", "output")] {
+            for &(label, kind, _) in CREATE_NODE_TYPES {
                 if label.to_lowercase().contains(&self.node_search.to_lowercase()) && ui.button(label).clicked() { self.add_node_kind_at(kind, Some(self.search_anchor)); self.show_node_search = false; }
             }
         });
@@ -4293,6 +5071,13 @@ impl ComposeCraftApp {
             let y = rect.top() + self.graph_pan.y.rem_euclid(step) + i as f32 * step;
             if y <= rect.bottom() { painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(0.5, Color32::from_gray(48))); }
         }
+        let context_rect = self.container_path.is_empty().then(|| Rect::from_min_size(rect.right_top() + Vec2::new(-172.0, 8.0), Vec2::new(164.0, 64.0)));
+        if let Some(context_rect) = context_rect {
+            painter.rect_filled(context_rect, egui::CornerRadius::same(3), Color32::from_rgb(52,73,88));
+            painter.text(context_rect.min + Vec2::new(8.0,7.0), egui::Align2::LEFT_TOP, "Context", FontId::proportional(14.0), Color32::WHITE);
+            painter.text(context_rect.min + Vec2::new(8.0,31.0), egui::Align2::LEFT_TOP, format!("frame · time · +{}", graph.context_fields().len()), FontId::monospace(11.0), Color32::LIGHT_GRAY);
+            if ui.interact(context_rect, ui.make_persistent_id("implicit-context"), Sense::click()).clicked() { self.context_editor_open = true; }
+        }
         let mut positions = HashMap::new();
         for (index, node) in graph.nodes().iter().enumerate() { positions.insert(node.id, self.position(node.id, index)); }
         let zoom = self.graph_zoom;
@@ -4300,10 +5085,27 @@ impl ComposeCraftApp {
         let size_for = |node: &Node| Vec2::new(if matches!(&node.op, NodeOp::SdfMeta { .. }) { 168.0_f32.max(node.inputs.len() as f32 * 55.0) } else { 168.0 }, if matches!(node.op, NodeOp::Read { .. } | NodeOp::Ramp { .. }) { 144.0 } else { 80.0 }) * zoom;
         let locate = |point: Pos2| rect.min + pan + point.to_vec2() * zoom;
         let rect_of = |node: &Node, pos: Pos2| Rect::from_min_size(locate(pos), size_for(node));
+        self.binding_overlay_nodes.retain(|id| id.is_none_or(|id| graph.node(id).is_some()));
+        if graph_can_pan && !self.context_editor_open && !ui.ctx().egui_wants_keyboard_input()
+            && ui.ctx().input(|input| input.events.iter().any(|event| matches!(event,
+                egui::Event::Key { key: egui::Key::K, pressed: true, repeat: false, modifiers, .. }
+                    if !modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.command))) {
+            if let Some(pointer) = ui.ctx().pointer_hover_pos() {
+                let target = graph.nodes().iter().rev().find(|node| positions.get(&node.id).is_some_and(|position| rect_of(node, *position).contains(pointer)))
+                    .map(|node| Some(node.id)).or_else(|| context_rect.filter(|r| r.contains(pointer)).map(|_| None));
+                if let Some(target) = target {
+                    if !self.binding_overlay_nodes.remove(&target) { self.binding_overlay_nodes.insert(target); }
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
         for node in graph.nodes() {
             let ports = self.node_ports.entry(node.id).or_insert_with(|| NodePorts::new(node.inputs.len()));
             if matches!(&node.op, NodeOp::SdfMeta { .. }) && ports.inputs.len() != node.inputs.len() { ports.inputs = NodePorts::new(node.inputs.len()).inputs; }
-            else { ports.inputs.resize(node.inputs.len(), Port::new(Side::Top, 0.5)); }
+            else if matches!(&node.op, NodeOp::PolyCurve { .. }) && ports.inputs.len() == 1 && node.inputs.len() == 2 {
+                if ports.inputs[0].side == Side::Top && (ports.inputs[0].t - 0.5).abs() < 0.001 { ports.inputs[0].t = 1.0 / 3.0; }
+                ports.inputs.push(Port::new(Side::Top, 2.0 / 3.0));
+            } else { ports.inputs.resize(node.inputs.len(), Port::new(Side::Top, 0.5)); }
             if ports.extra_outputs.len() != node.outputs.len().saturating_sub(1) { ports.ensure_outputs(node.outputs.len()); }
         }
         if let Some((node_id, selected)) = self.moving_port {
@@ -4334,10 +5136,20 @@ impl ComposeCraftApp {
                 routes.push((*source_id, node.id, input, route));
             }
         }
+        // This is a read-only overlay: no graph commands, ports or routes are created.
+        if !self.binding_overlay_nodes.is_empty() {
+            let node_rect = |id: NodeId| graph.node(id).zip(positions.get(&id)).map(|(node, pos)| rect_of(node, *pos));
+            for (provider, consumer) in Self::binding_overlay_edges(&graph, &self.binding_overlay_nodes) {
+                let source = match provider { Some(id) => node_rect(id), None => context_rect };
+                if let (Some(source), Some(destination)) = (source, node_rect(consumer)) {
+                    Self::binding_arrow(&painter, source, destination, zoom);
+                }
+            }
+        }
         for (index, node) in graph.nodes().iter().enumerate() {
             let position = self.position(node.id, index);
             let box_rect = rect_of(node, position);
-            let selected = self.selected == Some(node.id);
+            let selected = self.selected_nodes.contains(&node.id);
             let heading = if node.disabled { Color32::from_gray(100) } else { node.color.map(|rgb| Color32::from_rgb(rgb[0], rgb[1], rgb[2])).unwrap_or_else(|| Self::class_color(&node.op)) };
             painter.rect_filled(box_rect, egui::CornerRadius::same(3), Color32::from_rgb(58, 58, 58));
             painter.rect_stroke(box_rect, egui::CornerRadius::same(3), Stroke::new(if selected { 2.0 } else { 1.0 }, Self::brighten(heading, if selected { 1.2 } else { 1.1 })), egui::StrokeKind::Outside);
@@ -4394,9 +5206,60 @@ impl ComposeCraftApp {
             let response = ui.interact(box_rect, egui::Id::unique(("graph-node", node.id)), Sense::click_and_drag());
             response.context_menu(|ui| {
                 ui.label(format!("{} · #{}", node.name, node.id));
+                if matches!(&node.op, NodeOp::PolyCurve { .. }) {
+                    ui.separator();
+                    if ui.button("Import Curve JSON...").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().add_filter("Craft NURBS", &["json"]).pick_file() {
+                            let mut op = node.op.clone();
+                            if let NodeOp::PolyCurve { curve, primary_file_path, primary_file, curve_source, .. } = &mut op {
+                                match Self::load_polycurve_bundle(&path.to_string_lossy()) {
+                                    Ok((imported, file)) => {
+                                        *curve = imported; *primary_file = Some(file); *primary_file_path = path.to_string_lossy().into_owned(); *curve_source = CurveSource::Local;
+                                        self.command("graph.set_op",json!({"id":node.id,"op":op}));
+                                    },
+                                    Err(error) => self.status = format!("CurveFile: {error}"),
+                                }
+                            }
+                        }
+                        ui.close();
+                    }
+                    if ui.button("Reset Curve from JSON").clicked() {
+                        let mut op = node.op.clone();
+                        if let NodeOp::PolyCurve { curve, primary_file_path, primary_file, curve_source, .. } = &mut op {
+                            match Self::load_polycurve_bundle(primary_file_path) {
+                                Ok((imported, file)) => { *curve = imported; *primary_file = Some(file); *curve_source = CurveSource::Local; self.command("graph.set_op",json!({"id":node.id,"op":op})); },
+                                Err(error) => self.status = format!("CurveFile: {error}"),
+                            }
+                        }
+                        ui.close();
+                    }
+                    if ui.button("Export Curve JSON...").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().add_filter("Craft NURBS", &["json"]).save_file() {
+                            if let NodeOp::PolyCurve { curve, primary_file, stroke, stroke_width, .. } = &node.op {
+                                match Self::save_polycurve_bundle(&path.to_string_lossy(), curve, primary_file.as_ref(), *stroke, *stroke_width) {
+                                    Ok(()) => self.status = format!("Saved: {}",path.display()),
+                                    Err(error) => self.status = format!("CurveFile: {error}"),
+                                }
+                            }
+                        }
+                        ui.close();
+                    }
+                }
+                if ui.button("Copy Selected    Ctrl+C").clicked() {
+                    if !self.selected_nodes.contains(&node.id) { self.select_only(node.id); }
+                    self.copy_selected(ui.ctx());
+                    ui.close();
+                }
+                if ui.button("Paste Nodes      Ctrl+V").clicked() { self.paste_selected(None, ui.ctx().pointer_hover_pos()); ui.close(); }
+                if ui.button("Delete Selected  Delete").clicked() {
+                    if !self.selected_nodes.contains(&node.id) { self.select_only(node.id); }
+                    self.delete_selected();
+                    ui.close();
+                }
+                ui.separator();
                 ui.weak("Choose a node to attach below; hold Ctrl to replace this node");
                 ui.separator();
-                for (label, kind) in [("Read", "read"), ("Write", "write"), ("Background", "background"), ("Checkerboard", "checkerboard"), ("Fit", "fit"), ("Crop", "crop"), ("Shape", "shape"), ("Ramp", "ramp"), ("PolyCurve", "poly_curve"), ("Region", "curve_region"), ("SDF Meta", "sdf_meta"), ("Merge", "merge"), ("Grade", "grade"), ("ColorCorrect", "color_correct"), ("Exposure", "exposure"), ("Invert", "invert"), ("Pan", "pan"), ("Container", "container"), ("Viewer", "viewer"), ("Output", "output")] {
+                for &(label, kind, _) in CREATE_NODE_TYPES {
                     if ui.button(label).clicked() {
                         let replace = ui.ctx().input(|input| input.modifiers.ctrl);
                         self.create_after_or_replace(node.id, kind, replace);
@@ -4415,19 +5278,23 @@ impl ComposeCraftApp {
                 } else { ui.add_enabled(false, egui::Button::new("OpenFX (scan plugins first)")); }
                 if ui.button("OpenFX Browser...").clicked() { self.show_ofx = true; ui.close(); }
             });
-            if response.double_clicked() && matches!(node.op, NodeOp::Container { .. }) { self.enter_container(node.id); }
-            else if response.clicked() { self.selected = Some(node.id); }
+            if response.double_clicked() && matches!(node.op, NodeOp::AnimCurve { .. }) { self.curve_tab = true; self.select_only(node.id); }
+            else if response.double_clicked() && matches!(node.op, NodeOp::Container { .. }) { self.enter_container(node.id); }
+            else if response.clicked() { self.select_node_with_modifiers(node.id, ui.ctx().input(|input| input.modifiers)); }
             if response.drag_started() {
+                if !self.selected_nodes.contains(&node.id) { self.select_only(node.id); }
                 self.node_shake = Some(NodeShake::new(node.id));
                 self.group_drag_node = None;
             }
             if hovered && response.dragged() && !ui.ctx().input(|input| input.pointer.middle_down()) && self.moving_port.is_none() {
                 let delta = ui.ctx().input(|input| input.pointer.delta());
                 let (shift, alt) = ui.ctx().input(|input| (input.modifiers.shift, input.modifiers.alt));
-                let moving = graph_layout::linked_nodes(&graph, node.id, alt, shift);
+                let mut moving = self.selected_nodes.clone();
+                for id in self.selected_nodes.clone() { moving.extend(graph_layout::linked_nodes(&graph, id, alt, shift)); }
+                if moving.is_empty() { moving.insert(node.id); }
                 graph_layout::translate(&mut self.node_positions, &moving, delta / self.graph_zoom);
                 self.dragged_node = Some(node.id);
-                if alt || shift {
+                if alt || shift || moving.len() > 1 {
                     self.group_drag_node = Some(node.id);
                     self.node_shake = None;
                     self.splice_hover = None;
@@ -4443,7 +5310,7 @@ impl ComposeCraftApp {
                 }
             }
             let Some(ports) = self.node_ports.get(&node.id).cloned() else { continue; };
-            if !matches!(node.op, NodeOp::Viewer) {
+            if !node.outputs.is_empty() && !matches!(node.op, NodeOp::Viewer) {
                 let output = Self::port_at(box_rect, ports.output);
                 let channels = Self::output_socket_channels(&graph, node, 0, 0);
                 painter.circle_filled(output, (5.0 * zoom).max(3.0), Self::output_socket_color(&channels));
@@ -4494,7 +5361,7 @@ impl ComposeCraftApp {
                     self.wire_dragging = false;
                 } else if response.clicked() && !ctrl {
                     if let Some(from) = self.pending_source.take() {
-                        if self.command("graph.connect", json!({"from":from,"output":self.pending_source_output,"to":node.id,"input":input})).is_some() { self.selected = Some(node.id); }
+                        if self.command("graph.connect", json!({"from":from,"output":self.pending_source_output,"to":node.id,"input":input})).is_some() { self.select_only(node.id); }
                         self.wire_dragging = false;
                     }
                 }
@@ -4567,7 +5434,7 @@ impl ComposeCraftApp {
                 }
                 if let Some((to, input)) = destination {
                     if self.command("graph.connect", json!({"from":source,"output":self.pending_source_output,"to":to,"input":input})).is_some() {
-                        self.selected = Some(to);
+                        self.select_only(to);
                         if let Some((original_target, original_input)) = self.rewire_original {
                             if (to, input) != (original_target, original_input) {
                                 self.command("graph.disconnect", json!({"to":original_target,"input":original_input}));
@@ -4660,14 +5527,35 @@ impl ComposeCraftApp {
                 ui.ctx().request_repaint();
             }
         }
-        if background_response.clicked() && self.pending_source.is_none() && self.pending_input.is_none() { self.selected = None; }
+        if graph_can_pan && background_response.drag_started() && !self.graph_middle_pan && self.pending_source.is_none() && self.pending_input.is_none() {
+            self.marquee_start = background_response.interact_pointer_pos();
+            self.marquee_modifiers = ui.ctx().input(|input| input.modifiers);
+            self.marquee_base = self.selected_nodes.clone();
+            if !self.marquee_modifiers.shift && !self.marquee_modifiers.ctrl && !self.marquee_modifiers.command { self.clear_selection(); }
+        }
+        if let Some(start) = self.marquee_start {
+            let end = ui.ctx().pointer_hover_pos().unwrap_or(start);
+            let selection_rectangle = Rect::from_two_pos(start, end).intersect(rect);
+            if ui.ctx().input(|input| input.pointer.primary_down()) {
+                painter.rect_filled(selection_rectangle, egui::CornerRadius::ZERO, Color32::from_rgba_unmultiplied(95, 150, 210, 35));
+                painter.rect_stroke(selection_rectangle, egui::CornerRadius::ZERO, Stroke::new(1.0, Color32::from_rgb(95, 170, 230)), egui::StrokeKind::Outside);
+                let within: HashSet<_> = graph.nodes().iter().filter(|node| positions.get(&node.id).is_some_and(|position| rect_of(node, *position).intersects(selection_rectangle))).map(|node| node.id).collect();
+                self.selected_nodes = Self::selection_with_modifiers(&self.marquee_base, &within, self.marquee_modifiers);
+                self.selected = self.selected.filter(|id| self.selected_nodes.contains(id)).or_else(|| self.selected_nodes.iter().copied().min());
+                ui.ctx().request_repaint();
+            } else {
+                self.marquee_start = None;
+                self.marquee_base.clear();
+            }
+        }
+        if background_response.clicked() && self.pending_source.is_none() && self.pending_input.is_none() && self.marquee_start.is_none() { self.clear_selection(); }
         background_response.context_menu(|ui| {
             if ui.button("Create Node...     Tab").clicked() {
                 self.search_anchor = ui.ctx().pointer_hover_pos().unwrap_or(rect.center());
                 self.show_node_search = true;
                 ui.close();
             }
-            for (label, kind) in [("Read", "read"), ("Write", "write"), ("Fit", "fit"), ("Crop", "crop"), ("Shape", "shape"), ("Ramp", "ramp"), ("PolyCurve", "poly_curve"), ("Region", "curve_region"), ("SDF Meta", "sdf_meta"), ("Merge", "merge"), ("Grade", "grade"), ("ColorCorrect", "color_correct"), ("Background", "background"), ("Checkerboard", "checkerboard"), ("Pan", "pan"), ("Container", "container"), ("Viewer", "viewer")] {
+            for &(label, kind, _) in CREATE_NODE_TYPES {
                 if ui.button(label).clicked() { self.add_node_kind(kind); ui.close(); }
             }
             ui.separator();
@@ -4682,8 +5570,12 @@ impl ComposeCraftApp {
             if ui.button("Rescan OpenFX").clicked() { self.rescan_openfx(); ui.close(); }
             if ui.button("OpenFX Browser...").clicked() { self.show_ofx = true; ui.close(); }
             ui.separator();
-            if ui.button("Duplicate Selected    Ctrl+D").clicked() { self.duplicate_selected(); ui.close(); }
-            if ui.button("Frame All     F").clicked() { self.selected = None; self.frame_nodes(); ui.close(); }
+            if ui.button("Copy Selected     Ctrl+C").clicked() { self.copy_selected(ui.ctx()); ui.close(); }
+            if ui.button("Paste Nodes       Ctrl+V").clicked() { self.paste_selected(None, ui.ctx().pointer_hover_pos()); ui.close(); }
+            if ui.button("Delete Selected   Delete").clicked() { self.delete_selected(); ui.close(); }
+            if ui.button("Duplicate Selected Ctrl+D").clicked() { self.duplicate_selected(); ui.close(); }
+            if ui.button("Frame All         Home").clicked() { self.frame_all_nodes(); ui.close(); }
+            if ui.button("Frame Selected    F").clicked() { self.frame_nodes(); ui.close(); }
         });
     }
 
@@ -4709,13 +5601,38 @@ impl ComposeCraftApp {
 impl ComposeCraftApp {
     fn node_graph_panel(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
         ui.horizontal(|ui| {
-            let _ = ui.selectable_label(true, "Node Graph");
-            ui.add_enabled(false, egui::Button::new("Curve Editor"));
+            if ui.selectable_label(!self.curve_tab, "Node Graph").clicked() { self.curve_tab = false; }
+            if ui.selectable_label(self.curve_tab, "Curve Editor").clicked() { self.curve_tab = true; }
             ui.add_enabled(false, egui::Button::new("Dope Sheet"));
             ui.separator();
-            if ui.small_button("Frame (F)").clicked() { self.frame_nodes(); }
-            ui.add(egui::Slider::new(&mut self.graph_zoom, 0.15..=4.0).logarithmic(true).text("Zoom"));
+            if ui.small_button("Context").clicked() { self.context_editor_open = !self.context_editor_open; }
+            if self.curve_tab {
+                ui.toggle_value(&mut self.auto_key, "Auto Key").on_hover_text("Record bound parameter edits to source curves immediately; otherwise use Ctrl+K to commit temporary tweaks");
+                let has_pending = self.controller.lock().expect("controller lock").has_pending_tweaks();
+                if ui.add_enabled(has_pending, egui::Button::new("Key (Ctrl+K)")).clicked() { self.command("tweak.commit", Value::Null); }
+            }
+            if !self.curve_tab && ui.small_button("All (Home)").clicked() { self.frame_all_nodes(); }
+            if !self.curve_tab && ui.small_button("Selected (F)").clicked() { self.frame_nodes(); }
+            if !self.curve_tab { ui.add(egui::Slider::new(&mut self.graph_zoom, 0.15..=4.0).logarithmic(true).text("Zoom")); }
         });
+        if self.context_editor_open { self.context_editor(ui.ctx()); }
+        if self.curve_tab {
+            self.graph_canvas = None;
+            let graph = self.snapshot();
+            let settings = self.controller.lock().expect("controller lock").settings().clone();
+            let scope = self.container_scope_key();
+            self.curve_editor.set_scope(scope);
+            let mut time = self.timeline_channel.time();
+            if let Some((id, op)) = self.curve_editor.show(ui, &graph, &settings, &mut time, width, (height-35.0).max(100.0)) {
+                self.command("graph.set_op", json!({"id":id,"op":op}));
+            }
+            if time != self.timeline_channel.time() {
+                self.playing = false;
+                self.set_timeline_time(time);
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         ui.horizontal(|ui| {
             if ui.small_button("/").clicked() { self.navigate_container(0); }
             if !self.container_path.is_empty() {
@@ -4806,10 +5723,16 @@ impl ComposeCraftApp {
     fn sync_inspector_blocks(&mut self) {
         let graph = self.snapshot();
         self.pinned_inspectors.retain(|id| graph.node(*id).is_some());
-        self.inspector_blocks.retain(|id| graph.node(*id).is_some() && (self.pinned_inspectors.contains(id) || self.selected == Some(*id)));
+        self.selected_nodes.retain(|id| graph.node(*id).is_some());
+        if self.selected.is_some_and(|id| !self.selected_nodes.contains(&id)) { self.selected = self.selected_nodes.iter().copied().min(); }
+        self.inspector_blocks.retain(|id| graph.node(*id).is_some() && (self.pinned_inspectors.contains(id) || self.selected_nodes.contains(id)));
+        for node in graph.nodes() {
+            if self.selected_nodes.contains(&node.id) && !self.inspector_blocks.contains(&node.id) { self.inspector_blocks.push(node.id); }
+        }
         if self.selected != self.previous_inspector_selection {
             if let Some(id) = self.selected.filter(|id| graph.node(*id).is_some()) {
-                if !self.inspector_blocks.contains(&id) { self.inspector_blocks.insert(0, id); }
+                self.inspector_blocks.retain(|candidate| *candidate != id);
+                self.inspector_blocks.insert(0, id);
                 self.inspector_activation.insert(id, Instant::now());
                 self.inspector_scroll_target = Some(id);
             }
@@ -4834,7 +5757,8 @@ impl ComposeCraftApp {
                 let header = Self::brighten(base, 1.0 + pulse * 0.1);
                 let outline = Self::brighten(base, 1.1 + pulse * 0.1);
                 let card_width = (ui.available_width() - 10.0).max(130.0);
-                let has_tune = matches!(&node.op, NodeOp::PolyCurve { curve, curve_source, .. } if curve.colored.is_some() && *curve_source != CurveSource::Input);
+                let active_layer = self.active_polycurve.get(&id).copied().unwrap_or(0);
+                let has_tune = matches!(&node.op, NodeOp::PolyCurve { curve, curve_source, extra_curves, .. } if if active_layer == 0 { curve.colored.is_some() && *curve_source != CurveSource::Input } else { extra_curves.get(active_layer-1).is_some_and(|c| c.curve.colored.is_some()) });
                 let mut active_tab = self.inspector_tabs.get(&id).copied().unwrap_or(0);
                 if active_tab == 2 && !has_tune { active_tab = 0; }
                 let response = egui::Frame::NONE
@@ -4888,6 +5812,12 @@ impl ComposeCraftApp {
 impl eframe::App for ComposeCraftApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let space_down = ctx.input(|input| input.key_down(egui::Key::Space));
+        if Self::viewer_space_action(self.viewer_space_held, false, space_down, false) == ViewerSpaceAction::Stop {
+            self.viewer_space_held = false;
+            self.playing = false;
+            ctx.request_repaint();
+        }
         composition_node_ofx::set_diagnostics_enabled(self.show_diagnostics && self.diagnostics.trace_ofx());
         self.diagnostics.take_ofx_events();
         if self.temporary_viewer.is_some() && !ctx.input(|input| input.key_down(egui::Key::V)) {
@@ -4898,7 +5828,7 @@ impl eframe::App for ComposeCraftApp {
                 self.preview = if self.effect_session.is_some() && self.remote_selected_viewer.is_none() { self.remote_source_preview.clone() } else { temporary.previous_preview };
                 self.viewer_dimensions = if self.effect_session.is_some() && self.remote_selected_viewer.is_none() { self.remote_source_size } else { temporary.previous_dimensions };
                 self.viewer_source_area = temporary.previous_source_area;
-                self.dirty = if self.effect_session.is_some() { self.remote_selected_viewer.is_some() } else { temporary.previous_dirty || current_key != temporary.previous_dependency_key || self.timeline_channel.frame() != temporary.previous_frame || self.preview.is_none() };
+                self.dirty = if self.effect_session.is_some() { self.remote_selected_viewer.is_some() } else { temporary.previous_dirty || current_key != temporary.previous_dependency_key || self.timeline_channel.time() != f64::from(temporary.previous_frame) || self.preview.is_none() };
                 ctx.request_repaint();
             }
         }
@@ -4938,6 +5868,27 @@ impl eframe::App for ComposeCraftApp {
         }
         self.ui_frames += 1;
         if self.ui_frames > 1 { self.python_startup(); } else { ctx.request_repaint(); }
+        #[cfg(feature = "python")]
+        if let Some(host) = &self.python {
+            match host.pump_qt() {
+                Ok(true) => ctx.request_repaint_after(Duration::from_millis(24)),
+                Ok(false) => {},
+                Err(error) => {
+                    if !self.console_log.contains("Qt event pump failed:") { self.console_log.push_str(&format!("Qt event pump failed: {error}\n")); }
+                },
+            }
+        }
+        // Surface Python/Qt callback results in the same GUI frame as native menu events.
+        #[cfg(feature = "python")]
+        if let Some(host) = self.python.as_ref() {
+            match host.drain_ui_events() {
+                Ok((lines, open)) => {
+                    for line in lines { self.console_log.push_str(&format!("{line}\n")); }
+                    if open { self.open_console_dock(); }
+                }
+                Err(error) => self.console_log.push_str(&format!("Python UI events: {error}\n")),
+            }
+        }
         let shortcuts = !ctx.egui_wants_keyboard_input();
         if shortcuts {
             let shift = ctx.input(|input| input.modifiers.shift);
@@ -4946,7 +5897,13 @@ impl eframe::App for ComposeCraftApp {
                 self.search_anchor = ctx.pointer_hover_pos().unwrap_or(Pos2::new(120.0, 160.0));
                 self.show_node_search = true;
             }
-            if ctx.input(|input| input.key_pressed(egui::Key::Delete)) { self.delete_selected(); }
+            let graph_active = !self.curve_tab && self.graph_canvas.is_some_and(|canvas| ctx.pointer_hover_pos().is_some_and(|point| Self::pointer_on_layer(canvas, Some(point), egui::LayerId::background(), ctx.layer_id_at(point)))) && !self.show_node_search && !self.show_find_node && !self.show_catalog && !self.show_rename && self.pending_action.is_none();
+            if graph_active && ctx.input(|input| input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace)) { self.delete_selected(); }
+            if graph_active && ctrl && ctx.input(|input| input.key_pressed(egui::Key::C)) { self.copy_selected(&ctx); }
+            let pasted = ctx.input(|input| input.events.iter().rev().find_map(|event| if let egui::Event::Paste(text) = event { Some(text.clone()) } else { None }));
+            if graph_active && ((ctrl && ctx.input(|input| input.key_pressed(egui::Key::V))) || pasted.is_some()) {
+                self.paste_selected(pasted.as_deref(), ctx.pointer_hover_pos());
+            }
             if ctrl && ctx.input(|input| input.key_pressed(egui::Key::I)) { self.add_node_kind_at("viewer", ctx.pointer_hover_pos()); }
             if ctrl && ctx.input(|input| input.key_pressed(egui::Key::D)) { self.duplicate_selected(); }
             if ctrl && ctx.input(|input| input.key_pressed(egui::Key::Z)) {
@@ -4970,7 +5927,8 @@ impl eframe::App for ComposeCraftApp {
                         if let Some(pointer) = graph_pointer { self.add_node_kind_at(kind, Some(pointer)); }
                     }
                 }
-                if ctx.input(|input| input.key_pressed(egui::Key::F)) { self.frame_nodes(); }
+                if graph_active && ctx.input(|input| input.key_pressed(egui::Key::F)) { self.frame_nodes(); }
+                if graph_active && ctx.input(|input| input.key_pressed(egui::Key::Home)) { self.frame_all_nodes(); }
                 if ctx.input(|input| input.key_pressed(egui::Key::N)) { self.begin_rename(); }
                 if ctx.input(|input| input.key_pressed(egui::Key::F5)) { self.queue_writes(false); }
                 if ctx.input(|input| input.key_pressed(egui::Key::F7)) { self.queue_writes(true); }
@@ -4983,6 +5941,9 @@ impl eframe::App for ComposeCraftApp {
                     Err(error) => self.status = error,
                 }
             }
+        }
+        if !ctx.egui_wants_keyboard_input() && ctx.input(|input| input.key_pressed(egui::Key::K) && (input.modifiers.ctrl || input.modifiers.command) && !input.modifiers.alt && !input.modifiers.shift) {
+            if self.controller.lock().expect("controller lock").has_pending_tweaks() { self.command("tweak.commit", Value::Null); }
         }
         self.advance_playback(&ctx);
         self.update_preview(&ctx);
@@ -5137,6 +6098,8 @@ impl Drop for ComposeCraftApp {
     fn drop(&mut self) {
         self.cancel_viewer_render();
         self.cancel_thumbnail_render();
+        #[cfg(feature = "python")]
+        if let Some(host) = self.python.as_ref() { let _ = host.shutdown_qt(); }
         if self.show_viewer_background_picker { self.save_preference("viewer_background_rgb", json!(self.viewer_background_rgb)); }
         self.publish_effect_session(true);
     }
@@ -5295,6 +6258,33 @@ mod cursor_placement_tests {
         let mut modified = modifiers;
         modified.ctrl = true;
         assert!(!ComposeCraftApp::graph_history_shortcut_enabled(Some(canvas), inside, modified, false, false));
+    }
+
+    #[test]
+    fn binding_overlay_is_incident_deduplicated_and_context_aware() {
+        let mut graph = Graph::new();
+        let a = graph.add(NodeOp::Exposure { stops: 0.0 }, "A").unwrap();
+        let b = graph.add(NodeOp::Exposure { stops: 0.0 }, "B").unwrap();
+        let c = graph.add(NodeOp::Exposure { stops: 0.0 }, "C").unwrap();
+        let d = graph.add(NodeOp::Exposure { stops: 0.0 }, "D").unwrap();
+        graph.set_binding(a, "stops", "$center.x").unwrap();
+        graph.set_binding(b, "stops", "A.stops").unwrap();
+        graph.set_binding(c, "stops", "B.stops").unwrap();
+        graph.set_binding(d, "stops", "Missing.stops").unwrap();
+        let mut shown = HashSet::from([Some(b)]);
+        assert_eq!(ComposeCraftApp::binding_overlay_edges(&graph, &shown), BTreeSet::from([(Some(a), b), (Some(b), c)]));
+        shown.insert(Some(a));
+        assert_eq!(ComposeCraftApp::binding_overlay_edges(&graph, &shown), BTreeSet::from([(None, a), (Some(a), b), (Some(b), c)]));
+        shown.clear();
+        shown.insert(None);
+        assert_eq!(ComposeCraftApp::binding_overlay_edges(&graph, &shown), BTreeSet::from([(None, a)]));
+        shown.clear();
+        assert!(ComposeCraftApp::binding_overlay_edges(&graph, &shown).is_empty());
+        graph.set_binding(c, "stops", "A.stops, $strength").unwrap();
+        shown.insert(Some(c));
+        assert_eq!(ComposeCraftApp::binding_overlay_edges(&graph, &shown), BTreeSet::from([(Some(a), c), (None, c)]));
+        graph.set_binding(c, "stops", "A").unwrap();
+        assert_eq!(ComposeCraftApp::binding_overlay_edges(&graph, &shown), BTreeSet::from([(Some(a), c)]));
     }
 
     #[test]
@@ -5473,6 +6463,20 @@ mod pan_move_marker_tests {
 }
 
 #[cfg(test)]
+mod curve_picker_tests {
+    use super::*;
+
+    #[test]
+    fn curve_picker_stays_inside_viewer_when_moved_or_resized() {
+        let viewport = Rect::from_min_size(Pos2::new(20.0, 40.0), Vec2::new(400.0, 300.0));
+        assert_eq!(ComposeCraftApp::curve_picker_position(viewport, Pos2::new(800.0, 900.0), 3), Pos2::new(242.0, 230.0));
+        assert_eq!(ComposeCraftApp::curve_picker_position(viewport, Pos2::new(-50.0, -50.0), 1), viewport.min);
+        let small = Rect::from_min_size(Pos2::new(5.0, 10.0), Vec2::new(100.0, 80.0));
+        assert_eq!(ComposeCraftApp::curve_picker_position(small, Pos2::new(999.0, 999.0), 100), small.min);
+    }
+}
+
+#[cfg(test)]
 mod onscreen_control_drag_position_tests {
     use super::*;
 
@@ -5584,5 +6588,112 @@ mod display_color_tests {
         let alpha_frame = composition_core::Frame { width: 1, height: 1, pixels: vec![composition_core::Pixel::from_straight([0.18, 0.0031308, 0.5, 0.5])] };
         let image = ComposeCraftApp::rendered_frame_image(&alpha_frame, "A");
         assert_eq!(image.pixels[0], Color32::from_rgb(128, 128, 128));
+    }
+}
+
+#[cfg(test)]
+mod viewer_space_shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn space_starts_only_on_fresh_press_over_viewer() {
+        assert_eq!(ComposeCraftApp::viewer_space_action(false, true, true, true), ViewerSpaceAction::Start);
+        assert_eq!(ComposeCraftApp::viewer_space_action(false, true, true, false), ViewerSpaceAction::None);
+        assert_eq!(ComposeCraftApp::viewer_space_action(false, false, true, true), ViewerSpaceAction::None);
+        assert_eq!(ComposeCraftApp::viewer_space_action(false, true, false, true), ViewerSpaceAction::None);
+    }
+
+    #[test]
+    fn space_keeps_playing_when_pointer_leaves_then_stops_on_release() {
+        assert_eq!(ComposeCraftApp::viewer_space_action(true, false, true, false), ViewerSpaceAction::None);
+        assert_eq!(ComposeCraftApp::viewer_space_action(true, false, false, false), ViewerSpaceAction::Stop);
+    }
+
+    #[test]
+    fn keyboard_capture_and_modifiers_must_disallow_start() {
+        assert_eq!(ComposeCraftApp::viewer_space_action(false, true, true, false), ViewerSpaceAction::None);
+    }
+}
+
+#[cfg(test)]
+mod node_selection_tests {
+    use super::*;
+
+    #[test]
+    fn shift_adds_and_control_toggles_without_losing_other_nodes() {
+        let one = HashSet::from([1_u64]);
+        let two = HashSet::from([2_u64]);
+        let none = egui::Modifiers::default();
+        assert_eq!(ComposeCraftApp::selection_with_modifiers(&one, &two, none), two);
+        let mut shift = none;
+        shift.shift = true;
+        let both = ComposeCraftApp::selection_with_modifiers(&one, &two, shift);
+        assert_eq!(both, HashSet::from([1, 2]));
+        let mut ctrl = none;
+        ctrl.ctrl = true;
+        assert_eq!(ComposeCraftApp::selection_with_modifiers(&both, &one, ctrl), HashSet::from([2]));
+        assert_eq!(ComposeCraftApp::selection_with_modifiers(&both, &both, ctrl), HashSet::new());
+    }
+
+    #[test]
+    fn linked_drag_group_includes_selection_and_modifier_expansion() {
+        let mut graph = Graph::new();
+        let left = graph.add(NodeOp::Solid { rgba: [1.0; 4] }, "Left").unwrap();
+        let right = graph.add(NodeOp::Invert, "Right").unwrap();
+        let unrelated = graph.add(NodeOp::Invert, "Other").unwrap();
+        graph.connect(left, right, 0).unwrap();
+        let selected = HashSet::from([left, unrelated]);
+        let mut moving = selected.clone();
+        for id in selected { moving.extend(graph_layout::linked_nodes(&graph, id, false, true)); }
+        assert_eq!(moving, HashSet::from([left, right, unrelated]));
+    }
+}
+
+#[cfg(test)]
+mod vertex_straight_rgba_tests {
+    use super::*;
+
+    #[test]
+    fn zero_alpha_retains_rgb_and_restoring_alpha_does_not_change_hue() {
+        let mut color = [0.25, 0.75, 0.5, 1.0];
+        assert!(ComposeCraftApp::apply_straight_rgba_edit(&mut color, None, Some(0.0)));
+        assert_eq!(color, [0.25, 0.75, 0.5, 0.0]);
+        assert!(ComposeCraftApp::apply_straight_rgba_edit(&mut color, None, Some(0.5)));
+        assert_eq!(color, [0.25, 0.75, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn editing_rgb_of_fully_transparent_control_does_not_change_alpha() {
+        let mut color = [0.9, 0.1, 0.1, 0.0];
+        assert!(ComposeCraftApp::apply_straight_rgba_edit(&mut color, Some([0.1, 0.8, 0.9]), None));
+        assert_eq!(color, [0.1, 0.8, 0.9, 0.0]);
+        assert!(!ComposeCraftApp::apply_straight_rgba_edit(&mut color, None, Some(0.0)));
+    }
+
+    #[test]
+    fn transparent_vertex_color_survives_polycurve_json_and_native_conversion() {
+        let mut curve = PolyData::default();
+        curve.vertices[0].rgba = Some([0.25, 0.75, 0.5, 0.0]);
+        let serialized = serde_json::to_string(&curve).unwrap();
+        let restored: PolyData = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(restored.vertices[0].rgba, Some([0.25, 0.75, 0.5, 0.0]));
+        let native = restored.native_path([1.0; 4]).unwrap();
+        let control = native.controls()[0];
+        assert_eq!(control.color[3], 0.0);
+        assert!(control.color[0] > 0.0 && control.color[1] > control.color[0] && control.color[2] > control.color[0]);
+    }
+}
+
+#[cfg(test)]
+mod polycurve_multiblock_gui_tests {
+    use super::*;
+
+    #[test]
+    fn additional_curve_blocks_survive_json_roundtrip() {
+        let mut layers = vec![composition_core::PolyCurveLayer::default()];
+        layers.push(composition_core::PolyCurveLayer::default());
+        let json = serde_json::to_value(&layers).unwrap();
+        let restored: Vec<composition_core::PolyCurveLayer> = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.len() + 1, 3);
     }
 }

@@ -18,4 +18,4 @@ Windows acceptance: position the pointer over Grade and hold `V`; ViewPanel show
 
 ## Validation status
 
-Authored against `natron-02.zip` + `natron-20261122_1823.zip`. Static checks only; cargo/rustc and interactive GUI execution were unavailable in the authoring environment. Run `scripts\build\build.cmd core-check`, `core-test`, `check` and `test` on Windows, then GUI smoke test. This revision is not yet confirmed compiled or executed.
+Authored against the earlier source archive + `earlier patch from 20261122_1823.zip`. Static checks only; cargo/rustc and interactive GUI execution were unavailable in the authoring environment. Run `scripts\build\build.cmd core-check`, `core-test`, `check` and `test` on Windows, then GUI smoke test. This revision is not yet confirmed compiled or executed.

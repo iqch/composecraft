@@ -1,6 +1,6 @@
 # ComposeCraft GUI behavior
 
-The original Natron 2.6 Qt UI is the behavioral authority. The implementation uses the PhotoCraft-pinned egui/eframe fork, whose app entry point is `fn ui(&mut self, &mut egui::Ui, &mut eframe::Frame)`. Legacy mainstream egui `TopBottomPanel`, `SidePanel` and `App::update` examples do not apply.
+ComposeCraft interaction requirements and the shipped GUI are the behavioral authority. The implementation uses the PhotoCraft-pinned egui/eframe fork, whose app entry point is `fn ui(&mut self, &mut egui::Ui, &mut eframe::Frame)`. Legacy mainstream egui `TopBottomPanel`, `SidePanel` and `App::update` examples do not apply.
 
 ## Workspace
 
@@ -10,7 +10,7 @@ Viewer presents RGBA channel selection, Fit/percentage zoom and middle-button pa
 
 ## Node editor
 
-The palette and context menu create Read, Write, Background, Merge, Grade, ColorCorrect, Exposure, Invert and Viewer. Tab opens node search; R/W/G/C/M create the corresponding Natron nodes. F frames nodes, Ctrl+F finds, N renames, Ctrl+I creates Viewer, Delete removes, Ctrl+D duplicates. F5 queues and starts all Write nodes; F7 queues and starts the selected Write. `B` is reserved for the original Natron Blur node, which is not yet implemented.
+The palette and context menu create Read, Write, Background, Merge, Grade, ColorCorrect, Exposure, Invert and Viewer. Tab opens node search; R/W/G/C/M create the corresponding ComposeCraft nodes. F frames nodes, Ctrl+F finds, N renames, Ctrl+I creates Viewer, Delete removes, Ctrl+D duplicates. F5 queues and starts all Write nodes; F7 queues and starts the selected Write. `B` is reserved for a future Blur node, which is not yet implemented.
 
 Pan the graph with middle-drag and zoom with the wheel. Normal dragging an output onto an input connects the nodes. A second mode supports dragging an input onto an output; click-then-click connections remain available. **Ctrl-drag** on any input or output relocates that socket to the nearest of the four node sides. Sockets on the selected side are redistributed at equal distances, including those already there; dragging along the side reorders them live. Duplication copies the node's operation and inbound wires, plus connector layout and a slightly offset display position.
 
@@ -18,7 +18,7 @@ Read nodes show an image thumbnail from the first frame, fitted in its fixed pre
 
 ## File sequences and frame formats
 
-Read and Write have native browse buttons. The first Read selection detects a numbered sibling sequence and builds a `####` pattern where practical. For multiframe Write, browsing adds a frame sequence marker. The resolver supports `#` groups, `%d`, padded `%04d`, and `%v`/`%V` tokens (currently the left view, `l`/`left`). The original Natron parser is described in `libs/SequenceParsing/README.md` of the supplied C++ archive; this implementation is a clean-room subset.
+Read and Write have native browse buttons. The first Read selection detects a numbered sibling sequence and builds a `####` pattern where practical. For multiframe Write, browsing adds a frame sequence marker. The resolver supports `#` groups, `%d`, padded `%04d`, and `%v`/`%V` tokens (currently the left view, `l`/`left`). The legacy reference editor parser is described in `libs/SequenceParsing/README.md` of the supplied C++ archive; this implementation is a clean-room subset.
 
 Supported initial encoders/decoders: JPG, PNG, TIF, BMP, TGA, WebP and EXR. EXR uses float-linear values; LDR formats use sRGB-like transfer for image I/O. Processing is float-linear premultiplied RGBA. Advanced OCIO and arbitrary EXR channel layouts are not present.
 
@@ -48,9 +48,9 @@ All graph nodes now have optional `description` and `color` fields, serialized i
 
 Viewer indices use the first ten Viewer nodes in graph order: `1`–`9`, then `0` for the tenth. The number is painted large inside each Viewer node and its key switches the preview when the pointer is over the Viewer canvas and no text widget is capturing keyboard input.
 
-## Documented Natron plug-in inventory
+## Historical external plug-in inventory
 
-The catalog is extracted from the original archive's `Documentation/source/plugins/*.rst`. It includes 572 entries from Natron built-ins, OpenFX and third-party CImg/G'MIC groups. It is an **inventory**, not proof that any binary plug-in is installed. In the catalog window, entries that map to an existing Rust implementation can be created; the rest are disabled and labeled unsupported. No fake pass-through implementations are used. See `docs/node-catalog.md`.
+The static catalog preserves 572 identifiers from a historical external plug-in inventory, including built-in examples, OpenFX, CImg and G'MIC groups. It is an **inventory**, not proof that any binary plug-in is installed. In the catalog window, entries that map to an existing Rust implementation can be created; the rest are disabled and labeled unsupported. No fake pass-through implementations are used. See `docs/node-catalog.md`.
 
 ## Project workflow, inspector, and responsive layout (2026-11-21)
 
@@ -74,7 +74,7 @@ Drag a splitter until an adjacent area would become smaller than the minimum to 
 
 ### Known current limitations
 
-The GUI has not been compiled on Windows by the agent for this update. The use of the PhotoCraft-pinned egui fork and the native file dialog dependency requires validation with `scripts\build\build.cmd rebuild`, `test`, and `run`. Natron C++ `.ntp` projects are not parsed by these dialogs. Full OFX, OCIO, advanced docking, A/B Viewer and animated parameter curves remain planned.
+The GUI has not been compiled on Windows by the agent for this update. The use of the PhotoCraft-pinned egui fork and the native file dialog dependency requires validation with `scripts\build\build.cmd rebuild`, `test`, and `run`. unsupported third-party `.ntp` projects are not parsed by these dialogs. Full OFX, OCIO, advanced docking, A/B Viewer and animated parameter curves remain planned.
 
 ## Topology-preserving edits and node gestures (2026-11-21)
 
@@ -120,7 +120,7 @@ Each dock tab has a **Float** action which opens it in an independently resizabl
 
 The Python Console retains the genuine Python InteractiveConsole behavior: Enter sends code, Shift+Enter inserts a line, multi-line blocks display continuation prompts, history navigation is available for single-line inputs, and errors remain highlighted in the transcript. Its output transcript and code editor occupy separate vertical regions. The editor is multi-line, full width, and expands to the remaining available height both docked and floating. Render Queue retains queue, pause, resume, retry, remove, and colored job status presentation in either location.
 
-This is an initial tabbed bottom dock, not yet the full freely dockable Natron workspace system; no docking-layout migration is implied for other panels.
+This is an initial tabbed bottom dock, not yet the full freely dockable ComposeCraft workspace system; no docking-layout migration is implied for other panels.
 
 ## Pan onscreen editing and graph history
 
@@ -139,7 +139,7 @@ The `OpenFX Plugins` browser is nonmodal. Opening it does not disable Node Graph
 
 ## OpenFX identifier tree and wildcard navigation (2026-11-22, R07)
 
-The floating OpenFX Plugins window groups the discovered effect identifiers into a collapsible namespace tree. Each period-separated component of the exact OFX plugin identifier becomes one tree level: for example, `net.fxarena.openfx.Morphology` appears under `net → fxarena → openfx → Morphology`. The catalogue is generated directly from `ofx.scan`, not from the static Natron documentation inventory, and does not imply that a discovered binary is compatible with the current host.
+The floating OpenFX Plugins window groups the discovered effect identifiers into a collapsible namespace tree. Each period-separated component of the exact OFX plugin identifier becomes one tree level: for example, `net.fxarena.openfx.Morphology` appears under `net → fxarena → openfx → Morphology`. The catalogue is generated directly from `ofx.scan`, not from the static archival reference documentation inventory, and does not imply that a discovered binary is compatible with the current host.
 
 The Find field matches plugin identifiers case-insensitively. Plain text searches anywhere in an identifier or its final component; wildcard input supports `*` for any sequence and `?` for one character, including names with non-ASCII characters. Matching effects remain in their original namespace branches, with counts on each visible group. Prev and Next wrap through matching effects in sorted identifier order, reveal collapsed ancestor groups, highlight the current match and scroll it into view. Enter and Shift+Enter in the Find field provide the same forward/backward navigation. Clicking an effect selects it without creating a node. Add and Inspect preserve their existing distinct controller commands and diagnostics. Hovering a leaf displays its full identifier and binary path.
 
@@ -173,3 +173,7 @@ OpenFX parameter descriptions can contain Page and Group declarations, which org
 The context menu on any node offers built-in nodes and the scanned hierarchical OpenFX tree. Using a built-in effect or OpenFX effect from this menu inserts the node below the source, keeping a 42-graph-unit gap, and shifts descendants vertically as necessary to make room. Existing links from the source's primary output are routed through the new effect when the new node supports inputs. Generator nodes are placed below without creating an invalid input connection. Ctrl held while selecting a menu item replaces the source node, preserving its ID. Failed OpenFX creation opens the nonmodal Browser to the actual diagnostic instead of leaving an unreported error.
 
 Node dragging with Shift carries its downstream consumers; dragging with Alt carries upstream dependencies. Alt+Shift carries both directed sets. Each reachable node moves only once, including at convergence points. Other branches are left in place unless they are themselves ancestors/descendants of the dragged node. Dragging without modifiers still moves one node and retains the previous detach/splice behavior. Modifier group dragging deliberately suppresses shake detach and automatic wire splice, preserving graph connectivity while rearranging the layout.
+
+## Curve Editor framing — R12.62
+
+Curve Editor framing shortcuts apply only while the Curve Editor tab is active and text input is not focused. `A` frames **checked** splines (those enabled by the checkboxes in the curve tree); unchecked splines are excluded from the view bounds. `F` frames only the current active spline (chosen by clicking its name or by curve selection). Neither shortcut checks/unchecks splines, modifies their keyframes, or changes document content. If there are no checked splines or no active spline, the respective shortcut leaves the current view untouched. Zoom includes padding around the key positions and sampled interpolated values. The Node Graph `F` shortcut continues to frame graph nodes only in the Node Graph tab.

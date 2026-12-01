@@ -3,10 +3,10 @@
 ## Applied source changes
 
 - Copied the existing native graph, node, pixel model, evaluator and behavioral tests from `compositor-core` into the new owner `composition-core`, then replaced `compositor-core` with a forwarding compatibility re-export.
-- Copied the progressive stripe renderer, engine, scheduler and tests from `natron-render` into `composition-engine`, then replaced `natron-render` with a forwarding compatibility re-export. The old crate's example remains usable.
-- Added `PreparedGraph`, `RenderSettings` and `GraphInputAdapter` to `composition-core`. The first adapter is JSON, accepting both an explicit render plan and legacy saved Natron/ComposeCraft project envelopes, preserving `ui` layout metadata.
+- Copied the progressive stripe renderer, engine, scheduler and tests from the retired rendering crate into `composition-engine`, then replaced the retired rendering crate with a forwarding compatibility re-export. The old crate's example remains usable.
+- Added `PreparedGraph`, `RenderSettings` and `GraphInputAdapter` to `composition-core`. The first adapter is JSON, accepting both an explicit render plan and legacy saved ComposeCraft project envelopes, preserving `ui` layout metadata.
 - Added a new `RenderEngine::submit(prepared, source)` and `render_prepared(prepared, source)` contract. The compatibility `start(graph, output, options, source)` method remains for existing callers but is not the recommended new interface.
-- Rewired Natron/ComposeCraft `CompositionRuntime` to submit a prepared graph to `composition-engine`, without changing the PhotoCraft IPC schema.
+- Rewired ComposeCraft `CompositionRuntime` to submit a prepared graph to `composition-engine`, without changing the PhotoCraft IPC schema.
 - Rewired the controller's native pixel-local Viewer/Write execution to the common `composition-engine` with existing decoded Read sources. The existing OFX full-frame callback is retained for reachable enabled OFX nodes.
 - Added `compose-check` and `compose-render` headless commands plus a JSON test script with explicit computation settings and persisted node layout metadata.
 - Updated GUI branding to ComposeCraft, retained historic source paths/binary entrypoints, bumped the GUI revision to `CC-CORE-SPLIT-R01`.
@@ -17,7 +17,7 @@
 - Parsed all workspace, crate and application TOML manifests and `Cargo.lock` with Python's `tomllib`.
 - Parsed `examples/basic-composition.json` with a JSON parser.
 - Verified workspace membership, local path dependencies, compatibility facade exports, direct engine calls from the controller and composition runtime, the revision marker and CRLF build script.
-- Compared source ownership with the original Natron snapshot and the `natron-20261122_0035.zip` diagnostic patch; the new core uses the latter as baseline for the GUI/session changes.
+- Compared source ownership with the legacy reference editor snapshot and the the earlier development patch diagnostic patch; the new core uses the latter as baseline for the GUI/session changes.
 
 No Rust compiler or Windows runtime is installed in the authoring environment. Cargo compilation, tests, GUI startup, IPC compatibility and render pixel correctness require the operator's local build confirmation. Do not treat static manifest checks as compiler validation.
 

@@ -6,7 +6,7 @@ After loading a large source image, GUI interaction, including node dragging, be
 
 ## Cause confirmed from source
 
-`NatronApp::ui` saves the GUI document every frame. When graph positions changed, the controller's document revision advanced. `NatronApp::update_preview` interpreted this revision as a signal to clear image/thumbnail caches and rerender the selected output. In the render path, `decode_read` opened and decoded the source image again. Thus non-image edits could trigger expensive CPU work on the UI thread.
+the legacy GUI update method saves the GUI document every frame. When graph positions changed, the controller's document revision advanced. the legacy preview-update method interpreted this revision as a signal to clear image/thumbnail caches and rerender the selected output. In the render path, `decode_read` opened and decoded the source image again. Thus non-image edits could trigger expensive CPU work on the UI thread.
 
 ## Changes
 

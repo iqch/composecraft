@@ -8,15 +8,15 @@ Added guarded multi-context OFX description and diagnostics of context-specific 
 
 # CC-OFX-COLOR-CONTROLS-R12.7 — 2026-11-23
 
-Added OFX RGB/RGBA `color` controls with Shift-movable Viewer popup, and reused JSON control descriptions for the matching widgets in Properties. Added standard OpenFX 1.4 render quality draft=0 and optional Vegas quality string as Natron 2.6 does; the last missing RenderQuality property was not proof of the Render status 4 root cause. Native GCC sanitizer suite passes (14/14). Windows Rust build and actual Arena plugin behavior unverified. See `docs/progress/2026-11-23-ofx-color-props-quality.md`.
+Added OFX RGB/RGBA `color` controls with Shift-movable Viewer popup, and reused JSON control descriptions for the matching widgets in Properties. Added standard OpenFX 1.4 render quality draft=0 and optional Vegas quality string as archived reference release does; the last missing RenderQuality property was not proof of the Render status 4 root cause. Native GCC sanitizer suite passes (14/14). Windows Rust build and actual Arena plugin behavior unverified. See `docs/progress/2026-11-23-ofx-color-props-quality.md`.
 
 ## CC-OFX-SEQUENCE-CONTRACT-R12.6 — 2026-11-23
 
-The native host now supplies required `kOfxPropIsInteractive` and OFX 1.2 sequence flags to Begin/EndSequenceRender, a missing contract detected by comparison with Natron 2.6 OpenFX Support Library. Errors distinguish failed BeginSequenceRender, Render and EndSequenceRender rather than attributing all failures to Render. A red/green native fixture and a stage-reporting fixture bring the C test suite to 14/14 passing with GCC ASan/UBSan. Windows Rust build and real Arena execution remain unverified.
+The native host now supplies required `kOfxPropIsInteractive` and OFX 1.2 sequence flags to Begin/EndSequenceRender, a missing contract detected by comparison with archived reference release OpenFX Support Library. Errors distinguish failed BeginSequenceRender, Render and EndSequenceRender rather than attributing all failures to Render. A red/green native fixture and a stage-reporting fixture bring the C test suite to 14/14 passing with GCC ASan/UBSan. Windows Rust build and real Arena execution remain unverified.
 
 ## CC-OFX-DESCRIPTOR-ARRAYS-R12.4 — 2026-11-23
 
-Initialized OFX descriptor and parameter-array properties with zero dimensions, as required by Natron's OpenFX Support addSupportedContext/addSupportedBitDepth and Arena's Choice/Page builders. Preserved declared empty arrays across reset and clone. Added real-life API sequence fixture (fails against R12.3; passes against R12.4). All 11 native C tests pass under GCC ASan/UBSan. No renderer, G'MIC compatibility, or plugin suite behavior changed. Rust Windows compilation and real Arena binary loading remain unverified.
+Initialized OFX descriptor and parameter-array properties with zero dimensions, as required by the reference implementation's OpenFX Support addSupportedContext/addSupportedBitDepth and Arena's Choice/Page builders. Preserved declared empty arrays across reset and clone. Added real-life API sequence fixture (fails against R12.3; passes against R12.4). All 11 native C tests pass under GCC ASan/UBSan. No renderer, G'MIC compatibility, or plugin suite behavior changed. Rust Windows compilation and real Arena binary loading remain unverified.
 
 ## CC-OFX-ARENA-COMPAT-R12.3 — 2026-11-23
 
@@ -24,7 +24,7 @@ Expanded OFX effect-descriptor defaults, added `OfxMessageSuite v2` with persist
 
 ## CC-OFX-HOST-PROPERTIES-R12.2 — 2026-11-23
 
-Added the mandatory host property metadata identified from the supplied Natron 2.6 OpenFX Support validator, with conservative declared capabilities. The last unavailable suite is no longer presented as proof of a missing mandatory suite. Regression fixture reproduces the host property deficiency and all native tests pass. The real `eu.cimg.Inpaint` plugin on Windows still needs validation.
+Added the mandatory host property metadata identified from the supplied archived reference release OpenFX Support validator, with conservative declared capabilities. The last unavailable suite is no longer presented as proof of a missing mandatory suite. Regression fixture reproduces the host property deficiency and all native tests pass. The real `eu.cimg.Inpaint` plugin on Windows still needs validation.
 
 ## CC-ONSCREEN-TOGGLE-DRAG-R12.1 — 2026-11-23
 
@@ -46,7 +46,7 @@ OFX JSON field for defining Viewer onscreen controls; Load Controls auto-populat
 - `photocraft-YYYYMMDD_HHMM.zip`: only PhotoCraft project files, when actually modified.
 - No outer folder inside a source patch; entries such as `Cargo.toml`, `AGENTS.md`, `docs/...`, `apps/...` start at archive root.
 - Every changed file must appear in full, ready for replacement. Unchanged repository files should usually not be repeated; preserve local files not included in the patch.
-- An internal `compositor-core` change currently ships as `crates/compositor-core/...` inside the Natron patch. After separate repository extraction it may have its own `compositor-*.zip`.
+- An internal `compositor-core` change currently ships as `crates/compositor-core/...` inside the ComposeCraft patch. After separate repository extraction it may have its own `compositor-*.zip`.
 
 ## Operator usage
 
@@ -73,7 +73,7 @@ The response archive link appears last in chat and its visible link text consist
 
 ## 2026-11-23 — Arena image properties and Viewer failure gate, R12.5
 
-`CC-OFX-ARENA-RENDER-GUARD-R12.5` fills the mandatory `OfxImagePropUniqueIdentifier` property on native OpenFX images (and standard 1:1 image render scale), required by Natron 2.6's `ImageBase`. A red/green native fixture captures the formerly missing property; all 12 C fixtures pass under sanitizers. A Viewer failure gate suppresses repeated identical errors and debounces new attempts after parameter edits to failed chains. Windows/Rust build and live Arena testing are still required.
+`CC-OFX-ARENA-RENDER-GUARD-R12.5` fills the mandatory `OfxImagePropUniqueIdentifier` property on native OpenFX images (and standard 1:1 image render scale), required by archived reference release's `ImageBase`. A red/green native fixture captures the formerly missing property; all 12 C fixtures pass under sanitizers. A Viewer failure gate suppresses repeated identical errors and debounces new attempts after parameter edits to failed chains. Windows/Rust build and live Arena testing are still required.
 
 ## CC-OFX-BROWSER-HOST-R12.9 (2026-11-23)
 

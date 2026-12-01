@@ -6,7 +6,7 @@
 
 ## Source analysis
 
-The user supplied the 269-file `openfxarena.zip` snapshot. The `Magick/Morphology/Morphology.cpp` factory describes General/Filter contexts, float support, non-tile rendering and non-frame-threaded behavior. The supplied Natron 2.6 OpenFX Support C++ implementation requests the Windows HWnd interact extension as optional. Its effect descriptor validation checks a set of standard default properties before calling each plugin factory's `describe` method. The reported optional suite alone does not identify the missing host feature.
+The user supplied the 269-file `openfxarena.zip` snapshot. The `Magick/Morphology/Morphology.cpp` factory describes General/Filter contexts, float support, non-tile rendering and non-frame-threaded behavior. The supplied archived reference release OpenFX Support C++ implementation requests the Windows HWnd interact extension as optional. Its effect descriptor validation checks a set of standard default properties before calling each plugin factory's `describe` method. The reported optional suite alone does not identify the missing host feature.
 
 ## Implemented
 

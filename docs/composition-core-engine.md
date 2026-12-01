@@ -14,7 +14,7 @@
 | `crates/composecraft-automation` | Unified command registry, project state, image sequence I/O, full-frame OFX fallback, render queue |
 | `apps/composecraft` | ComposeCraft GUI, Python host, CLI, viewer, graph editing and live diagnostics |
 
-These are Cargo crates in the current Natron repository, not yet independent Git repositories or dynamic libraries. The historical `composecraft.exe`, `composecraft-cli.exe` and `nr.exe` filenames and PhotoCraft integration protocol remain unchanged. Project UI only changes branding.
+These are Cargo crates in the current reference editor repository, not yet independent Git repositories or dynamic libraries. The historical `composecraft.exe`, `composecraft-cli.exe` and `nr.exe` filenames and PhotoCraft integration protocol remain unchanged. Project UI only changes branding.
 
 ## Computation contract
 
@@ -22,7 +22,7 @@ These are Cargo crates in the current Natron repository, not yet independent Git
 
 A `PreparedGraph` holds this validated, normalized information. An input adapter creates it; the execution engine neither parses JSON nor opens files. `ui` contains editor layout and connector positions and survives serialization, but its values never influence pixel output.
 
-An existing saved ComposeCraft/Natron project with `settings`, `graph`, and `ui` is accepted by the JSON adapter. This initial adapter selects a Viewer if present, otherwise an Output/Write node. The converted script is independent of the legacy envelope; the legacy project-save format is not changed. A raw graph without `render` or legacy `settings` is rejected rather than inventing render settings.
+An existing saved ComposeCraft/ComposeCraft project with `settings`, `graph`, and `ui` is accepted by the JSON adapter. This initial adapter selects a Viewer if present, otherwise an Output/Write node. The converted script is independent of the legacy envelope; the legacy project-save format is not changed. A raw graph without `render` or legacy `settings` is rejected rather than inventing render settings.
 
 Source pixels come through `RegionSource` supplied by the host. For the normal Viewer and queued Write path, `composecraft-automation` resolves/caches Read images and supplies them to the common engine. Graphs containing reachable enabled OpenFX nodes still use the existing full-frame callback: the common scanline renderer refuses OFX nodes until their ROI/render-window adapter exists. External resource loading and filesystem authorization remain host responsibilities.
 

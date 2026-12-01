@@ -15,4 +15,4 @@ The existing module-level imports remain authoritative. The duplicate `Pixel` fr
 
 ## Windows check
 
-Apply over R12.24, then run `scripts\build\build.cmd check`, `cargo test -p composition-engine -p composition-core -p natron-automation`, and the normal GUI build. Report any compiler diagnostics that emerge after this import error is resolved. Rebuild AniCraft if relying on the updated embedded ComposeCraft runtime in its binary.
+Apply over R12.24, then run `scripts\build\build.cmd check`, `cargo test -p composition-engine -p composition-core -p former automation crate`, and the normal GUI build. Report any compiler diagnostics that emerge after this import error is resolved. Rebuild AniCraft if relying on the updated embedded ComposeCraft runtime in its binary.

@@ -1,8 +1,8 @@
 # Fix: compositor-core Rust borrow and callback lifetimes
 
-Source baseline: `natron-20261121_1528.zip` (the already-delivered node topology patch). All previously implemented topology operations are preserved.
+Source baseline: `earlier patch from 20261121_1528.zip` (the already-delivered node topology patch). All previously implemented topology operations are preserved.
 
-Reported build: `natron-build-20261121_153354-release-27752.log`.
+Reported build: `historical build log-20261121_153354-release-27752.log`.
 
 ## Changes
 

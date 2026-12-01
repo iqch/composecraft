@@ -10,7 +10,7 @@ The independent graph engine validates atomic bypass, splice, insert-after and d
 
 ## Acceptance checks
 
-1. Build/test/run on Windows. Confirm existing Natron and OpenFX features still build.
+1. Build/test/run on Windows. Confirm existing reference editor and OpenFX features still build.
 2. Remove an intermediate processing node with multiple downstream consumers; every consumer should reconnect to the first input's upstream source. Undo must restore the node and its wires.
 3. Add Grade or Merge after a selected processing node with the context menu; existing downstream nodes should now consume the new node. Undo should remove the inserted node and restore the original wires in one action.
 4. Drag a disconnected processing node over a wire, hold for approximately 450 ms without releasing, then move away. Insertion should have already occurred and should not repeat on release.

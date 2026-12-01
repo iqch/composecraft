@@ -2,7 +2,7 @@
 
 ## Evidence and ownership
 
-The operator's Windows build of R12.25 reaches `natron-rust` and reports two E0369 type errors in `apps/natron-rust/src/gui.rs` on lines 2036–2037. Within the mutable `NodeOp` match, `ContainerInput { index }` and `ContainerOutput { index }` bind `index` as a mutable reference (`&mut usize`). The code attempted `index + 1` for inspector labels.
+The operator's Windows build of R12.25 reaches `earlier editor application` and reports two E0369 type errors in the earlier GUI source file on lines 2036–2037. Within the mutable `NodeOp` match, `ContainerInput { index }` and `ContainerOutput { index }` bind `index` as a mutable reference (`&mut usize`). The code attempted `index + 1` for inspector labels.
 
 ## Change
 

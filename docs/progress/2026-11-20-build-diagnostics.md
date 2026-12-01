@@ -8,7 +8,7 @@ The user confirmed that the GUI build now succeeds and that the first interactiv
 
 - `scripts/build/build.cmd` retains its complete mode dispatch and Windows/Python runtime setup but delegates its invocation to a diagnostic capture helper.
 - `scripts/build/capture.ps1` launches the batch file in a child command interpreter, streams stdout and stderr to the terminal, and simultaneously writes a UTF-8 build log in the original caller directory.
-- On failure, the diagnostic log remains available with invocation details and the exit code; on success it is removed unless `NATRON_KEEP_BUILD_LOG=1`.
+- On failure, the diagnostic log remains available with invocation details and the exit code; on success it is removed unless the former build-log retention setting.
 - Existing command modes and exit status semantics are preserved by design.
 
 ## Verification boundary

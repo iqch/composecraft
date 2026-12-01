@@ -1,6 +1,6 @@
 # CC-OFX-PULL-R04 — OFX in the unified pull/ROI engine
 
-Date: 2026-11-22. Base: `CC-VIEW-HOLD-RASTER-R03` (Natron source snapshot plus earlier raster and held-viewer patches). Revision: `CC-OFX-PULL-R04`.
+Date: 2026-11-22. Base: `CC-VIEW-HOLD-RASTER-R03` (legacy reference source snapshot plus earlier raster and held-viewer patches). Revision: `CC-OFX-PULL-R04`.
 
 ## Implemented
 
@@ -8,8 +8,8 @@ Date: 2026-11-22. Base: `CC-VIEW-HOLD-RASTER-R03` (Natron source snapshot plus e
 - The Rust/C host bridge negotiates output RoD, input RoIs and output render windows using individually dimensioned clip planes, allowing plugins to request an expanded or shifted input region. Clipped input data carries correct physical buffer offsets, row strides and whole-image RoDs.
 - OFX `GetClipPreferences` rejects unsupported component/depth formats, and `GetFramesNeeded` rejects temporal requests beyond the current frame rather than supplying incorrect pixels. Source/sink ownership stays with the pull engine.
 - `Output` and missing-reference `Placeholder` nodes execute via registered kernels. Writer preview dirty events retain unchanged upstream OFX full-frame caches; true source changes invalidate them.
-- `natron-automation` render preview, temporary Viewer, pixel sampling, inspection and render queue all dispatch through the shared registry and `PacketExecutor`.
-- `composition-engine` streaming and prepared facade now delegate to `PacketExecutor`, and `composition-core` no longer has a separate evaluator. Active `natron-rust`, `natron-composition` and `natron-ofx` crates import `composition-core`/`composition-engine` directly. Old wrapper crates are absent from workspace and dependencies; the source patch includes deletion guidance for the now-dead directories.
+- the retired automation crate render preview, temporary Viewer, pixel sampling, inspection and render queue all dispatch through the shared registry and `PacketExecutor`.
+- `composition-engine` streaming and prepared facade now delegate to `PacketExecutor`, and `composition-core` no longer has a separate evaluator. Active `earlier editor application`, the earlier composition bridge crate and `composecraft-ofx` crates import `composition-core`/`composition-engine` directly. Old wrapper crates are absent from workspace and dependencies; the source patch includes deletion guidance for the now-dead directories.
 - `composition-io-files` enables the corresponding image crate codecs for PNG, JPEG, BMP, TIFF, TGA, WebP and EXR. File Writer encodes EXR using float32 and ordinary formats using encoded 8-bit buffers.
 
 ## Checks performed

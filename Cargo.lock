@@ -636,7 +636,7 @@ dependencies = [
 [[package]]
 name = "composecraft-ofx"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "cc",
  "composition-core",
@@ -648,7 +648,7 @@ dependencies = [
 [[package]]
 name = "composecraft-runtime"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composecraft-ofx",
  "composition-core",
@@ -662,7 +662,7 @@ dependencies = [
 [[package]]
 name = "composition-core"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "craft-nurbs",
  "serde",
@@ -672,7 +672,7 @@ dependencies = [
 [[package]]
 name = "composition-engine"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -684,7 +684,7 @@ dependencies = [
 [[package]]
 name = "composition-io-files"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composition-core",
  "composition-engine",
@@ -695,7 +695,7 @@ dependencies = [
 [[package]]
 name = "composition-node-api"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composition-core",
  "serde_json",
@@ -704,7 +704,7 @@ dependencies = [
 [[package]]
 name = "composition-node-basic"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -714,7 +714,7 @@ dependencies = [
 [[package]]
 name = "composition-node-color-correct"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -723,7 +723,7 @@ dependencies = [
 [[package]]
 name = "composition-node-exposure"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -732,7 +732,7 @@ dependencies = [
 [[package]]
 name = "composition-node-grade"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -741,7 +741,7 @@ dependencies = [
 [[package]]
 name = "composition-node-invert"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -750,7 +750,7 @@ dependencies = [
 [[package]]
 name = "composition-node-io"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -759,7 +759,7 @@ dependencies = [
 [[package]]
 name = "composition-node-merge"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -768,7 +768,7 @@ dependencies = [
 [[package]]
 name = "composition-node-ofx"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composecraft-ofx",
  "composition-core",
@@ -779,7 +779,7 @@ dependencies = [
 [[package]]
 name = "composition-node-pan"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -788,7 +788,7 @@ dependencies = [
 [[package]]
 name = "composition-node-registry"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#b49de0728dc28f603b1bd3d70035d151e5f4c501"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -940,26 +940,64 @@ dependencies = [
 
 [[package]]
 name = "craft-nurbs"
-version = "0.22.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#2ba2b47b9142288e6c73da89246b950a7553dc94"
+version = "0.23.0"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#6725f7c757ca7b991babccca46f86843fe1110eb"
 dependencies = [
+ "craft-nurbs-color",
+ "craft-nurbs-geom",
  "craft-nurbs-math",
+ "craft-nurbs-pathops",
  "image",
  "rayon",
  "serde",
- "vectorcraft-color",
- "vectorcraft-geom",
- "vectorcraft-pathops",
+ "serde_json",
  "vello_cpu",
 ]
 
 [[package]]
+name = "craft-nurbs-color"
+version = "0.23.0"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#6725f7c757ca7b991babccca46f86843fe1110eb"
+dependencies = [
+ "craft-cms",
+ "craft-color-ui",
+ "craft-theme",
+ "kurbo 0.13.1",
+ "moxcms",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-nurbs-geom"
+version = "0.23.0"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#6725f7c757ca7b991babccca46f86843fe1110eb"
+dependencies = [
+ "craft-nurbs-math",
+ "kurbo 0.13.1",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-nurbs-math"
-version = "0.22.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#2ba2b47b9142288e6c73da89246b950a7553dc94"
+version = "0.23.0"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#6725f7c757ca7b991babccca46f86843fe1110eb"
 dependencies = [
  "kurbo 0.13.1",
  "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-nurbs-pathops"
+version = "0.23.0"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#6725f7c757ca7b991babccca46f86843fe1110eb"
+dependencies = [
+ "craft-nurbs-geom",
+ "kurbo 0.13.1",
+ "linesweeper",
  "thiserror 2.0.21",
 ]
 
@@ -4386,43 +4424,6 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "vectorcraft-color"
-version = "0.22.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#2ba2b47b9142288e6c73da89246b950a7553dc94"
-dependencies = [
- "craft-cms",
- "craft-color-ui",
- "craft-theme",
- "kurbo 0.13.1",
- "moxcms",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "vectorcraft-geom"
-version = "0.22.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#2ba2b47b9142288e6c73da89246b950a7553dc94"
-dependencies = [
- "craft-nurbs-math",
- "kurbo 0.13.1",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "vectorcraft-pathops"
-version = "0.22.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#2ba2b47b9142288e6c73da89246b950a7553dc94"
-dependencies = [
- "kurbo 0.13.1",
- "linesweeper",
- "thiserror 2.0.21",
- "vectorcraft-geom",
 ]
 
 [[package]]

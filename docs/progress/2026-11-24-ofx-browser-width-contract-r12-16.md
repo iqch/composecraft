@@ -12,7 +12,7 @@ The display-only formatting uses U+200A hair-space (recognized as whitespace by 
 
 ## Scope and testing
 
-`apps/natron-rust/src/gui.rs`, `apps/natron-rust/src/ofx_browser.rs`, `apps/natron-rust/src/diagnostics.rs`, documentation and patch contract only. No modification to external OFX packages or native OFX rendering. Unit tests cover a Sapphire DLL path, Unicode, short text, and exact reversibility of display-only line breaking. Static/source checks performed. Rust toolchain and Windows runtime are unavailable in this container, so the actual egui resize behavior and Cargo test result remain unverified.
+the earlier GUI source file, the earlier OpenFX browser source file, the earlier diagnostic source file, documentation and patch contract only. No modification to external OFX packages or native OFX rendering. Unit tests cover a Sapphire DLL path, Unicode, short text, and exact reversibility of display-only line breaking. Static/source checks performed. Rust toolchain and Windows runtime are unavailable in this container, so the actual egui resize behavior and Cargo test result remain unverified.
 
 ## Operator acceptance
 

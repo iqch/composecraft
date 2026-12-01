@@ -14,7 +14,7 @@ The first Viewer in a new project still displays its usual prompt when there has
 
 ## Checks
 
-Extended Writer preview tests in `composition-engine` to verify that completed pixels, rather than initial black placeholder data, determine preview readiness. Extended `natron-automation` preview integration tests to verify writer readiness by frame and a non-Writer output. Updated two existing temporary Viewer tests to pass the current string dependency-key argument.
+Extended Writer preview tests in `composition-engine` to verify that completed pixels, rather than initial black placeholder data, determine preview readiness. Extended the retired automation crate preview integration tests to verify writer readiness by frame and a non-Writer output. Updated two existing temporary Viewer tests to pass the current string dependency-key argument.
 
 Windows validation: test the chain `Read → Pan / OFX → Merge → Write → Viewer` while dragging a Pan gizmo and changing connected node parameters. The previously displayed image should remain visible during cancellation, incomplete Writer output, and transient evaluation errors, then be replaced by new results without a black Viewer prompt. Also verify switching outputs, the held `V` preview and a Viewer that never had an input.
 

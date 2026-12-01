@@ -5,12 +5,12 @@ Base: `CC-OFX-GMIC-RGBA-COMPAT-R09.2`.
 
 ## Trigger
 
-The operator confirmed successful G'MIC rendering after R09.2, then saw an application hang and native access violation `0xC0000005` in `C:\App\Natron\bin\libstdc++-6.dll` when a Writer was added. Event 1000 alone does not establish the original memory-corruption site or whether two native calls overlapped.
+The operator confirmed successful G'MIC rendering after R09.2, then saw an application hang and native access violation `0xC0000005` in `C:\App\reference editor\bin\libstdc++-6.dll` when a Writer was added. Event 1000 alone does not establish the original memory-corruption site or whether two native calls overlapped.
 
 ## Implementation
 
-- The `natron-ofx` crate owns a shared process-wide mutex around native plugin operations and library loading/unloading, including scanning. OFX initialization, plugin callbacks, render and host destruction are executed inside the same lock; no OFX plugin is allowed to have two concurrent in-process host lifetimes through this API.
-- `natron-automation::Controller` owns a per-controller Writer execution gate, shared by asynchronous Writer preview tasks and explicit queue rendering. This prevents a superseded preview and a new disk job or preview from running concurrently on the same controller.
+- The `composecraft-ofx` crate owns a shared process-wide mutex around native plugin operations and library loading/unloading, including scanning. OFX initialization, plugin callbacks, render and host destruction are executed inside the same lock; no OFX plugin is allowed to have two concurrent in-process host lifetimes through this API.
+- `former automation crate::Controller` owns a per-controller Writer execution gate, shared by asynchronous Writer preview tasks and explicit queue rendering. This prevents a superseded preview and a new disk job or preview from running concurrently on the same controller.
 - Render-relevant document changes cancel and discard the current Writer preview. A worker blocked behind the gate checks cancellation immediately before starting. Cancellation is cooperative at Writer stripe boundaries and cannot abort an executing native DLL callback.
 - Cancelled previews no longer report a stale render error as the current Viewer failure. G'MIC R09.2 RGBA negotiation, native effect math, output-size selection and other node kernels were not changed.
 

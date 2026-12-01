@@ -2,7 +2,7 @@
 
 ## Principle
 
-Read and Write are user-visible Natron-compatible nodes. The evaluator in `compositor-core` receives and produces `Frame` objects; it must not know whether frames came from files, agents, a socket, or a host such as PhotoCraft. The transport boundary is owned by `composecraft-automation`, not by `compositor-core` or GUI code.
+Read and Write are user-visible graph-based compositor nodes. The evaluator in `compositor-core` receives and produces `Frame` objects; it must not know whether frames came from files, agents, a socket, or a host such as PhotoCraft. The transport boundary is owned by `composecraft-automation`, not by `compositor-core` or GUI code.
 
 ## Implemented in the current patch
 
@@ -38,12 +38,12 @@ File access must be guarded by authorized read/write roots, and socket streams m
 
 - GUI: Create Background → Grade → Viewer and separately Background → Write. Set Write filename to `renders/comp.####.png`, queue and start a render.
 - Headless: Create a Read using `graph.add`, use `render.inspect`, create a Write, enqueue and run `render.execute`.
-- Python: `natron.execute("render.jobs")` uses the same controller; no separate Python evaluator.
+- Python: `legacy execute entry point("render.jobs")` uses the same controller; no separate Python evaluator.
 - Socket: Authenticate first and query `document.inspect`; frame streaming remains unavailable until the separate protocol is implemented.
 
 ## Update: initial native format family and sequence resolution (2026-11-21)
 
-The file-backed implementation now enables initial JPG/JPEG, PNG, TIF/TIFF, BMP, TGA, WebP, and EXR image I/O. Decode promotes pixels to float RGBA; LDR samples receive an sRGB-like conversion and floating EXR values are treated as linear. Write uses float RGBA for EXR; JPG excludes alpha, and the remaining supported families use 8-bit output. This is not a full color-managed Natron/OCIO pipeline. These are fixed current defaults: user-configurable output type, bit depth and compression will be designed later, not in R12.
+The file-backed implementation now enables initial JPG/JPEG, PNG, TIF/TIFF, BMP, TGA, WebP, and EXR image I/O. Decode promotes pixels to float RGBA; LDR samples receive an sRGB-like conversion and floating EXR values are treated as linear. Write uses float RGBA for EXR; JPG excludes alpha, and the remaining supported families use 8-bit output. This is not a full color-managed full color-management pipeline. These are fixed current defaults: user-configurable output type, bit depth and compression will be designed later, not in R12.
 
 `resolve_frame_filename` handles `####`, `%d`, `%04d`, `%v` and `%V`. The file dialog may discover neighboring numbered frames and produce a `#` sequence. `%v` and `%V` resolve to the left view only until View support is modeled explicitly. Path substitution currently does not implement custom project variables, environment expansion or arbitrary Python expressions.
 

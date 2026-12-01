@@ -5,7 +5,7 @@ Base: CC-OFX-PULL-R04.1
 
 ## Reported warnings
 
-The operator's Windows build progressed and produced six compiler warnings: unused `HashMap` and `Arc` imports in `composition-core`, unused `Arc` import in `composition-node-merge`, unused Rust FFI declaration `natron_ofx_host_render` in `natron-ofx`, and two unnecessary `mut` bindings in `composition-node-basic`.
+The operator's Windows build progressed and produced six compiler warnings: unused `HashMap` and `Arc` imports in `composition-core`, unused `Arc` import in `composition-node-merge`, unused Rust FFI declaration the earlier OFX host render function in `composecraft-ofx`, and two unnecessary `mut` bindings in `composition-node-basic`.
 
 ## Changes
 

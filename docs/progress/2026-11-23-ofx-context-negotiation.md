@@ -2,7 +2,7 @@
 
 ## Context and motivation
 
-The operator reports that `net.sf.openfx.Card3D` in `Misc.ofx` returns status 4 at `OfxImageEffectActionDescribeInContext`, although some other effects in the same library initialize successfully. `Card3D` belongs to the separate `NatronGitHub/openfx-misc` repository; a successful DLL load is not evidence of a compatible descriptor for every effect registered by that DLL. The last absent HWndInteract suite and Natron native overlays host property may be optional.
+The operator reports that `net.sf.openfx.Card3D` in `Misc.ofx` returns status 4 at `OfxImageEffectActionDescribeInContext`, although some other effects in the same library initialize successfully. `Card3D` belongs to the separate the external OpenFX plug-in source repository; a successful DLL load is not evidence of a compatible descriptor for every effect registered by that DLL. The last absent HWndInteract suite and reference editor native overlays host property may be optional.
 
 ## Implementation
 

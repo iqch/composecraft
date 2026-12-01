@@ -66,13 +66,13 @@ Send the entire first compiler error group and relevant warnings, including file
 
 `scripts/build/build.cmd` streams both stdout and stderr to the terminal during execution. It also captures the complete run, including configuration checks, Cargo diagnostics, tests, Python runtime preparation, and exit status, into a temporary UTF-8 text log.
 
-- On failure, the log is retained in **the directory where `build.cmd` was invoked**, not necessarily the project root. The terminal prints its full path.
+- On failure, the log is retained in **`<composecraft-root>\scripts\build\logs`**, regardless of the invocation directory. The terminal prints its full path.
 - On success, the temporary log is deleted by default.
 - Set `COMPOSECRAFT_KEEP_BUILD_LOG=1` to keep successful logs for debugging and performance comparisons.
 - The log filename is `composecraft-build-YYYYMMDD_HHMMSS-MODE-PID.log`. It includes a command header and final exit code for independent review.
 - `scripts/build/capture.ps1` uses Windows PowerShell, which is available on supported Windows development systems. Keep this helper together with `build.cmd`.
 
-For example, from `C:\Work\Diagnostics`, running `C:\Projects\composecraft\scripts\build\build.cmd check` saves a failing build log under `C:\Work\Diagnostics`. The script itself still changes to the project root before running Cargo, exactly as before. Attach the generated `.log` file when requesting assistance with build failures; copying only a few console lines is no longer necessary.
+For example, from `C:\Work\Diagnostics`, running `C:\Projects\composecraft\scripts\build\build.cmd check` saves a failing build log under `C:\Projects\composecraft\scripts\build\logs`. The script itself still changes to the project root before running Cargo, exactly as before. Attach the generated `.log` file when requesting assistance with build failures; copying only a few console lines is no longer necessary.
 
 ```cmd
 set COMPOSECRAFT_KEEP_BUILD_LOG=1

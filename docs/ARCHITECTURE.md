@@ -34,7 +34,7 @@ JSON project / future format adapters
 
 `composition-core` defines the model and graph data. Pixel execution belongs exclusively to `composition-engine::PacketExecutor` and registered kernels. It validates the graph and all known render parameters, and can normalize legacy project JSON or an explicit standalone script. New adapter formats must produce this representation instead of teaching the execution engine about JSON, files, USD or host documents. Render width/height, output node, frame/range, frame rate, stripe size and worker count are properties of `PreparedGraph::render`; execution APIs do not need separate copies of these settings.
 
-`composition-engine` owns per-region scheduling, progressive events, bounded worker batches and cancellation. It accepts a prepared graph and a `RegionSource` to access incoming pixels, then emits an image through a callback/event stream or a synchronous headless renderer. It must not depend on egui, filesystem permissions, Python or the Natron/PhotoCraft GUI process. External input bytes and destination file paths are host responsibilities, not graph execution parameters.
+`composition-engine` owns per-region scheduling, progressive events, bounded worker batches and cancellation. It accepts a prepared graph and a `RegionSource` to access incoming pixels, then emits an image through a callback/event stream or a synchronous headless renderer. It must not depend on egui, filesystem permissions, Python or the ComposeCraft/PhotoCraft GUI process. External input bytes and destination file paths are host responsibilities, not graph execution parameters.
 
 As of `CC-OFX-PULL-R04`, the original `compositor-core`, `composecraft-core` and `composecraft-render` compatibility crates have been removed from the active workspace and all executable targets use `composition-core` and `composition-engine` directly. Graph processing runs only through `PacketExecutor` and registered node kernels.
 
@@ -52,7 +52,7 @@ The portable script envelope contains:
 - `render`: output node ID, dimensions, frame/range, FPS, stripe size and workers.
 - `ui`: optional visual layout, not involved in evaluation.
 
-The current JSON adapter can read this envelope and the existing Natron/ComposeCraft saved project (`graph`, `settings`, `ui`). Raw graphs without render settings cannot be submitted. Future USD-inspired composition adapters can expand references, sublayers, namespaces, variant selection, and layered opinions into the normalized graph. No USD SDK or guarantee of USD interchange exists today.
+The current JSON adapter can read this envelope and the existing ComposeCraft saved project (`graph`, `settings`, `ui`). Raw graphs without render settings cannot be submitted. Future USD-inspired composition adapters can expand references, sublayers, namespaces, variant selection, and layered opinions into the normalized graph. No USD SDK or guarantee of USD interchange exists today.
 
 ## Migration and unresolved work
 

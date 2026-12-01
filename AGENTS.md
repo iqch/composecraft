@@ -27,7 +27,7 @@ The human operator specifies features, tests changes on Windows, and reports com
 5. `crates/compositor-core`, `crates/composecraft-core`, and `crates/composecraft-render` are retired compatibility facades and are excluded from the workspace. All current applications link the external engine libraries, without importing ComposeCraft GUI crates.
 6. Use the exact pinned PhotoCraft fork of egui/eframe defined in workspace `Cargo.toml`. Do not silently revert to mainstream egui APIs. In this fork `eframe::App` implements `ui(&mut self, &mut egui::Ui, &mut eframe::Frame)`, `CentralPanel::show` receives `&mut Ui`, and old `TopBottomPanel`/`SidePanel` are not exposed.
 7. Python must not create a Qt application or run a Qt event loop during interpreter startup. `userSetup.py` executes after the UI has started. Future PySide6 integration must handle event pumping and window parenting explicitly.
-8. The shared compositor code is independently authored. Do not transplant GPL Natron C++ implementation or vendor PhotoCraft application code into it. Check each new dependency and asset license.
+8. The shared compositor code is independently authored. Do not transplant third-party copyleft application implementations or vendor PhotoCraft application code into it. Check each new dependency and asset license.
 9. Do not invent status: label missing GUI functionality, GUI-only GPU rendering, incomplete Python bridging, and JSON-lines versus actual MCP accurately.
 10. Keep changes minimal and backwards compatible where possible. Preserve completed local tests and existing public APIs; add behavioral tests for new core/automation behavior.
 
@@ -70,9 +70,9 @@ When the operator reports a compiler log or runtime problem during an active tas
 
 Current baseline: the operator confirmed an early GUI version launched. Later revisions have required explicit compile fixes, most recently `GuiOptions` versus `NativeOptions` and `egui_wants_keyboard_input`. A Viewer and Node Graph usability patch is now prepared but has not been compiled locally. Preserve the build diagnostics in `scripts/build/build.cmd` and `capture.ps1`. Consult `docs/project-status.md` and `docs/progress/` before the next change.
 
-## Natron user-experience compatibility and live I/O policy
+## ComposeCraft interaction and live I/O policy
 
-- Treat the supplied original Natron UI and source as the authority for menus, hotkeys, node parameter labels/defaults, viewer and panel layout. PhotoCraft supplies the Rust GUI/automation implementation model but **not** the interaction model. Read `docs/natron-compatibility.md` before altering controls.
+- Treat ComposeCraft UI contracts, current interaction tests and approved product requirements as the authority for menus, shortcuts, node defaults, Viewer and panel layout. PhotoCraft supplies reusable Rust GUI patterns, not an obligatory interaction model. Read `docs/editor-contract.md` before altering controls.
 - Deliver a genuinely usable first-pass Read → Grade/ColorCorrect/Merge → Viewer/Write flow through a common command registry. Separate fully implemented operations from approximations of original OFX nodes.
 - Read and Write must eventually share a transport-neutral `FrameSource`/`FrameSink` contract for files, agent memory buffers and socket streams; see `docs/io-transports.md`. Do not smuggle socket endpoints into file-path strings or put networking into `compositor-core`.
 - Remoting is opt-in by GUI menu or `--control`; it is authenticated, bound to loopback and uses an explicit method allowlist. Currently **no remote file access or remote rendering is permitted**, as authorized file roots and frame transport are not implemented yet. Never weaken that boundary to meet an unfinished I/O feature.
@@ -80,13 +80,13 @@ Current baseline: the operator confirmed an early GUI version launched. Later re
 
 ## Protect against stale Cargo artifacts
 
-A prior AniCraft incident mixed `dev` and `release` artifacts and left old `.rmeta`/`.rlib` files in local workspace crates. Natron's build now verifies source **content hashes**, logs the exact workspace/target and optional Git branch, and selectively cleans four workspace crates when hashes differ. Preserve `scripts/build/source-guard.ps1` and its invocation from `build.cmd`; do not replace this with unconditional cleaning of third-party caches. The explicit `scripts\build\build.cmd rebuild` command is available when a clean internal-crate rebuild is needed. Never assert that Cargo compiled new source merely because `build.cmd` completed successfully; inspect the build log and output path.
+A prior AniCraft incident mixed `dev` and `release` artifacts and left old `.rmeta`/`.rlib` files in local workspace crates. ComposeCraft's build now verifies source **content hashes**, logs the exact workspace/target and optional Git branch, and selectively cleans four workspace crates when hashes differ. Preserve `scripts/build/source-guard.ps1` and its invocation from `build.cmd`; do not replace this with unconditional cleaning of third-party caches. The explicit `scripts\build\build.cmd rebuild` command now refreshes local Cargo source inputs without deleting binaries or running `cargo clean`; only the separately requested `clean` mode removes Cargo artifacts. Never assert that Cargo compiled new source merely because `build.cmd` completed successfully; inspect the build log and output path.
 
 ## 2026-11-21 GUI and render persistence update
 
 The active GUI patch introduces `apps/composecraft/src/gui_document.rs`. Node socket positions, node positions, panel order/sizes and timeline pin are UI-only properties persisted through `project.ui.set` in `project.save` JSON; they must not be moved into the independent `compositor-core` schema. Graph duplication is a controller operation (`graph.duplicate`), with the GUI additionally copying port arrangement. Maintain deterministic equal-spacing semantics when dragging any connector with Ctrl. Port drags without Ctrl remain connection operations.
 
-The original Natron `SequenceParsing` behavior is the source for supported `####`, `%d`, `%04d`, `%v` and `%V` templates. PhotoCraft's image color picker and AniCraft's REPL are integration reference points, but do not claim exact source reuse without the relevant implementation. All code remains comment-free and implementation details belong in `docs/`. See `docs/progress/2026-11-21-ux-ports-io-render-queue.md` and `docs/gui.md`.
+ComposeCraft implements documented sequence path expressions `####`, `%d`, `%04d`, `%v` and `%V` templates. PhotoCraft's image color picker and AniCraft's REPL are integration reference points, but do not claim exact source reuse without the relevant implementation. All code remains comment-free and implementation details belong in `docs/`. See `docs/progress/2026-11-21-ux-ports-io-render-queue.md` and `docs/gui.md`.
 
 New command methods: `project.ui.get`, `project.ui.set`, `graph.duplicate`, `render.pause`, `render.resume`, `render.retry`, `render.remove`, `render.clear_completed`. Continue enforcing the local TCP remoting allowlist: adding controller methods must not unintentionally enable remote filesystem access or remote render execution.
 
@@ -96,12 +96,12 @@ The user has confirmed the prior GUI build and rendering. The changes in this pa
 
 The GUI console uses CPython `code.InteractiveConsole` through PyO3. Keep persistent state, prompt continuation, stdout/stderr capture, Enter execution, Shift+Enter insertion, Up/Down history, Escape cancel and Ctrl+L clear. The behavior was compared with the public AniCraft fork `src/python.rs`; do not copy AniCraft code or assume identical local revisions. Do not initialize a Qt event loop automatically.
 
-## 2026-11-21 — node presentation and Natron catalog
+## 2026-11-21 — node presentation and plug-in catalog
 
 - `Node.description: String` and `Node.color: Option<[u8;3]>` are saved as **graph data** in `compositor-core`, with serde defaults for old JSON. Do not move them to `GuiDocument`. The color is a presentation override; it must not change pixel evaluation.
 - Socket placement remains GUI document data. Cable routing uses port-side normals with orthogonal line segments; never assume every input arrives from above or every output exits below.
 - To modify existing connection topology while inserting a node, use the atomic `graph.splice` controller command. It currently requires exactly one empty input and rejects ambiguous multi-input insertion.
-- Preserve the distinction between `docs/node-catalog.md` (all documented Natron 2.6 plugin names) and actual Rust processors. Unimplemented entries must be visually disabled, never silently represented by a generic or pass-through effect.
+- Preserve the distinction between `docs/node-catalog.md` (an archival inventory of external plugin identifiers) and actual Rust processors. Unimplemented entries must be visually disabled, never silently represented by a generic or pass-through effect.
 - The Viewer number is an ordinal among Viewer nodes, not the graph NodeId. Keys 1–9/0 only activate it while the pointer is over the Viewer canvas, not while typing in the inspector or Python console.
 - The timeline's real ruler and continuous playback state must remain independent of hover visibility. Project range and FPS are owned by `ProjectSettings`; timeline pin is part of the UI document.
 - Re-run build and tests after every GUI change; the new patch has been statically examined but not compiled here. Keep compile errors with this task unless the operator requests immediate interruption.
@@ -110,7 +110,7 @@ The GUI console uses CPython `code.InteractiveConsole` through PyO3. Keep persis
 
 The shared `Controller` now owns in-memory bounded document history and exposes `project.new`, `project.undo`, `project.redo`, `project.history`. Do not implement separate uncoordinated GUI undo stacks; `project.ui.set` must persist viewport/panel/socket settings in the same JSON document so agent commands and native UI produce identical states. To prevent history spam, skip unchanged UI snapshots and coalesce continuous edits. Keep rendering and transient viewer navigation out of document history.
 
-The GUI searches `scripts/start.json` on startup. It may contain a standalone serialized graph or a Rust project with `graph` and `settings`; no file means create exactly one Viewer. Native project dialogs open the JSON project format only; never pretend to open Natron's Qt `.ntp` format. Note the new Timeline position/collapsed splitter fields in `GuiDocument`; preserve backward compatibility by using serde defaults. Keep File/Edit keyboard shortcuts and Inspector/Timeline layout described in `docs/gui.md` synchronized with implementation.
+The GUI searches `scripts/start.json` on startup. It may contain a standalone serialized graph or a Rust project with `graph` and `settings`; no file means create exactly one Viewer. Native project dialogs open the JSON project format only; never claim to import unsupported third-party project formats. Note the new Timeline position/collapsed splitter fields in `GuiDocument`; preserve backward compatibility by using serde defaults. Keep File/Edit keyboard shortcuts and Inspector/Timeline layout described in `docs/gui.md` synchronized with implementation.
 
 No new Rust code comments or docstrings. The operator confirmed the previous GUI build; the latest patch requires Windows Cargo verification. When the user reports a build error while another task is active, integrate the repair into that task unless explicitly asked to interrupt; when idle, fix promptly.
 
@@ -166,7 +166,7 @@ Every action to create a native plugin node must report its actual result in the
 
 ## PhotoCraft Composition editor bridge, 2026-11-21
 
-The editor session protocol is described in `docs/integration/photocraft-session.md`. When `--composition-session` is present, Natron must use local authenticated IPC, keep its protected Reader and Writer undeletable, serialize graph edits without a separate save prompt, and stream actual render regions using the GUI-independent `composition-engine` crate. In normal startup, only Viewer, Node Graph and Properties are visible; optional Python Console and Render Queue open from the menus. Dialog wheel events must not navigate Node Graph behind the dialog. Do not claim that PhotoCraft applies Composition stripes to its final layer image until the corresponding host integration is verified; native OFX ROI fixtures are tested, but third-party plugins need runtime verification. Never insert source-code comments; keep technical documentation in Markdown.
+The editor session protocol is described in `docs/integration/photocraft-session.md`. When `--composition-session` is present, ComposeCraft must use local authenticated IPC, keep its protected Reader and Writer undeletable, serialize graph edits without a separate save prompt, and stream actual render regions using the GUI-independent `composition-engine` crate. In normal startup, only Viewer, Node Graph and Properties are visible; optional Python Console and Render Queue open from the menus. Dialog wheel events must not navigate Node Graph behind the dialog. Do not claim that PhotoCraft applies Composition stripes to its final layer image until the corresponding host integration is verified; native OFX ROI fixtures are tested, but third-party plugins need runtime verification. Never insert source-code comments; keep technical documentation in Markdown.
 
 ## ComposeCraft split, 2026-11-22
 

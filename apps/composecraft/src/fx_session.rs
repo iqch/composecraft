@@ -10,28 +10,32 @@ pub(crate) struct EffectFileSession {
     raster_version: Option<(SystemTime, u64)>,
     float_raster: Option<(u32, u32, i32, Vec<[f32;4]>)>,
     layer_bounds: Option<[u32; 4]>,
+    host_timing: Option<(i32, f64)>,
     pub(crate) title: String,
     published_semantics: String,
     published_document: String,
+    published_tweak_generation: Option<u64>,
 }
 
 impl EffectFileSession {
     pub(crate) fn new(path: impl Into<PathBuf>, title: String, raster_path: Option<PathBuf>) -> Self {
-        Self { path: path.into(), raster_path, raster_version: None, float_raster: None, layer_bounds: None, title, published_semantics: String::new(), published_document: String::new() }
+        Self { path: path.into(), raster_path, raster_version: None, float_raster: None, layer_bounds: None, host_timing: None, title, published_semantics: String::new(), published_document: String::new(), published_tweak_generation: None }
     }
 
     pub(crate) fn float_raster(&self) -> Option<&(u32,u32,i32,Vec<[f32;4]>)> { self.float_raster.as_ref() }
 
     pub(crate) fn layer_bounds(&self) -> Option<[u32; 4]> { self.layer_bounds }
+    pub(crate) fn host_timing(&self) -> Option<(i32,f64)> { self.host_timing }
     pub(crate) fn raster_path(&self) -> Option<&std::path::Path> { self.raster_path.as_deref() }
 
     fn refresh_bounds(&mut self) {
         let Some(path) = &self.raster_path else { return; };
         let bounds_path = path.with_extension("bounds.json");
         let Ok(metadata) = std::fs::metadata(&bounds_path) else { self.layer_bounds = None; return; };
-        if metadata.len() > 4096 { self.layer_bounds = None; return; }
+        if metadata.len() > 2 * 1024 * 1024 { self.layer_bounds = None; return; }
         let Ok(bytes) = std::fs::read(bounds_path) else { return; };
         let Ok(data) = serde_json::from_slice::<Value>(&bytes) else { return; };
+        self.host_timing = data.get("context").and_then(|c| Some((i32::try_from(c.get("frame")?.as_i64()?).ok()?, c.get("time")?.as_f64().filter(|v| v.is_finite())?)));
         let parsed = data.get("layer_bounds").or_else(|| data.get("bounds")).and_then(Value::as_array).filter(|bounds| bounds.len() == 4).and_then(|values| {
             let bounds: Vec<u32> = values.iter().map(|value| value.as_u64().and_then(|n| u32::try_from(n).ok())).collect::<Option<_>>()?;
             let canvas = data.get("canvas")?.as_array().filter(|size| size.len() == 2)?;
@@ -71,7 +75,23 @@ impl EffectFileSession {
         Ok(Some((width, height, rgba.into_raw())))
     }
 
+    /// Separate sidecar so an older host never serializes temporary tweaks into
+    /// the durable FX script. The generation identifies a full-state update.
+    fn publish_tweak_batch(&mut self, controller: &Controller, force: bool) -> Result<(), String> {
+        let batch = controller.tweak_batch();
+        let generation = batch.get("generation").and_then(Value::as_u64).ok_or("tweak generation missing")?;
+        if !force && self.published_tweak_generation == Some(generation) { return Ok(()); }
+        let bytes = serde_json::to_vec_pretty(&batch).map_err(|error| error.to_string())?;
+        if bytes.len() > 128 * 1024 { return Err("tweak batch exceeds 128 KiB transfer limit".into()); }
+        // Files are tiny, and consumers discard a malformed in-flight snapshot.
+        // All events are full snapshots, so missing an intermediate generation is safe.
+        std::fs::write(self.path.with_extension("tweaks.json"), bytes).map_err(|error| format!("cannot publish tweak batch: {error}"))?;
+        self.published_tweak_generation = Some(generation);
+        Ok(())
+    }
+
     pub(crate) fn publish(&mut self, controller: &Controller, force: bool) -> Result<bool, String> {
+        self.publish_tweak_batch(controller, force)?;
         let graph = controller.graph();
         let settings = controller.settings();
         let semantics = serde_json::to_string(&(graph, settings)).map_err(|error| error.to_string())?;
@@ -84,7 +104,7 @@ impl EffectFileSession {
         render.frame_rate = settings.frame_rate;
         let script = PreparedGraph::new(graph.clone(), render)?;
         let ui_state = controller.ui_state().clone();
-        let data: Value = json!({"version":script.version,"graph":script.graph,"render":script.render,"ui":ui_state,"settings":settings});
+        let data: Value = json!({"version":script.version,"graph":script.graph,"render":script.render,"ui":ui_state,"settings":settings,"context_fields":graph.context_fields()});
         composecraft_runtime::validate_script(&data)?;
         let document = serde_json::to_string_pretty(&data).map_err(|error| error.to_string())?;
         if !force && document == self.published_document { self.published_semantics = semantics; return Ok(false); }
@@ -107,6 +127,34 @@ impl EffectFileSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn temporary_tweaks_use_a_separate_host_sidecar() {
+        let filename = format!("composecraft-fx-tweaks-{}-{}.json", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let path = std::env::temp_dir().join(filename);
+        let mut session = EffectFileSession::new(&path, "FX Test".into(), None);
+        let mut controller = Controller::new();
+        let curve = controller.graph().nodes().len();
+        assert_eq!(curve, 0);
+        session.publish_tweak_batch(&controller, false).unwrap();
+        let sidecar = path.with_extension("tweaks.json");
+        let first: Value = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+        assert_eq!(first["version"], 1);
+        assert_eq!(first["operation"], "clear");
+        assert!(!path.exists(), "a tweak publication must not write the FX script");
+        let source = controller.execute("graph.add", &json!({"name":"Curve", "op":{"kind":"anim_curve","time":0.0,"splines":[{"name":"value","color":[120,120,120],"points":[[0.0,0.0],[1.0,1.0]]}]}})).unwrap()["id"].as_u64().unwrap();
+        let destination = controller.execute("graph.add", &json!({"name":"Exposure","op":{"kind":"exposure","stops":0.0}})).unwrap()["id"].as_u64().unwrap();
+        assert!(source < destination);
+        controller.execute("graph.binding.set", &json!({"id":destination,"name":"stops","binding":"Curve.value"})).unwrap();
+        controller.execute("tweak.preview", &json!({"id":destination,"name":"stops","value":2.0,"frame":7,"time":7.0})).unwrap();
+        session.publish_tweak_batch(&controller, false).unwrap();
+        let next: Value = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+        assert_eq!(next["operation"], "preview");
+        assert_eq!(next["entries"][0]["value"], 2.0);
+        assert_eq!(next["entries"][0]["node"], destination);
+        assert!(!path.exists());
+        std::fs::remove_file(sidecar).unwrap();
+    }
+
     #[test]
     fn raster_arrives_at_start_and_can_be_requested_again() {
         let path = std::env::temp_dir().join(format!("cc-fx-raster-{}-{}.png", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

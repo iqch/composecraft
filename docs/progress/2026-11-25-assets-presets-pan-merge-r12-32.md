@@ -18,7 +18,7 @@ The source change set was compared against a reconstructed CC R12.31 baseline, a
 Suggested checks:
 
 - `scripts\\build\\build.cmd check` and ordinary GUI build.
-- `cargo test -p composition-node-pan -p composition-node-merge -p composition-core -p natron-automation`.
+- `cargo test -p composition-node-pan -p composition-node-merge -p composition-core -p former automation crate`.
 - Test `Read → Crop → Pan → Merge → Viewer/Write`, with positive/negative Pan shifts and differing input crop rectangles, including `mix=0`.
 - Verify OFX catalog after startup; add an OFX node and inspect the initial parameter values.
 - Save a preset with all, then only some parameters; use the collision suffix, rescan and apply on a keyed and an unkeyed parameter at different frames.

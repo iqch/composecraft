@@ -18,7 +18,7 @@ After GUI shortcut and splitter fixes, the user requested that the Python consol
 
 - R/W/G/C/M keyboard shortcuts create nodes under the cursor in Node Graph graph coordinates, respecting pan/zoom.
 - Vertical and horizontal splitters retain stable drag origin, stop dragging on mouse release, and avoid repeated collapse/expand oscillation.
-- The default Windows GUI executable runs without creating a separate console, while `natron-cli` continues to support terminal/headless modes; the `build.cmd` terminal still displays build logs.
+- The default Windows GUI executable runs without creating a separate console, while the retired CLI binary continues to support terminal/headless modes; the `build.cmd` terminal still displays build logs.
 
 ## Verification
 

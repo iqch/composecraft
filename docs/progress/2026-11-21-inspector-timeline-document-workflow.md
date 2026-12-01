@@ -2,7 +2,7 @@
 
 ## Requested workflow
 
-The operator confirmed the previous Natron Rust GUI built. The screenshots showed the node description/color in Controls, an oversized title-bearing Timeline overlay, text-path project dialogs, and Read path/frames controls consuming vertical space. The requested corrections are tracked here.
+The operator confirmed the previous reference editor Rust GUI built. The screenshots showed the node description/color in Controls, an oversized title-bearing Timeline overlay, text-path project dialogs, and Read path/frames controls consuming vertical space. The requested corrections are tracked here.
 
 ## Implementation changes
 

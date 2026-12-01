@@ -1,6 +1,6 @@
 # CC-OFX-WINDOW-FORMATS-R06 — nonmodal OFX catalog and component negotiation
 
-Source baseline: CC-READER-FIT-R05, assembled from `natron-02.zip` and successive patches up to `natron-20261122_2058.zip`.
+Source baseline: CC-READER-FIT-R05, assembled from the earlier source archive and successive patches up to `earlier patch from 20261122_2058.zip`.
 
 ## Symptoms and causes
 
@@ -15,7 +15,7 @@ The native host advertises RGBA, RGB and Alpha float32 component layouts and che
 
 ## Validation
 
-- Native GCC tests `natron_ofx_native_self_test`, `natron_ofx_native_tile_test`, `natron_ofx_native_components_test`: all pass with AddressSanitizer and UndefinedBehaviorSanitizer.
+- Native GCC tests the original OFX host self-test, the original OFX tile test, the original OFX components test: all pass with AddressSanitizer and UndefinedBehaviorSanitizer.
 - Added a GUI geometry unit test for pointer inside/outside the floating window.
 - The pinned Rust GUI fork, Windows Cargo build and installed third-party G'MIC plugins cannot be executed in this environment. Application behavior is not claimed as runtime-verified.
 

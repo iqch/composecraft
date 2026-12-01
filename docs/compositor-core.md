@@ -2,7 +2,7 @@
 
 ## Purpose and stability
 
-`crates/compositor-core` is the sole implementation of compositing calculations for ComposeCraft and the planned PhotoCraft FX. It has no GUI or application-specific dependencies, and it is intended to become an independently versioned crate. `composecraft-core` re-exports this crate for the Natron application's transition period.
+`crates/compositor-core` is the sole implementation of compositing calculations for ComposeCraft and the planned PhotoCraft FX. It has no GUI or application-specific dependencies, and it is intended to become an independently versioned crate. `composecraft-core` re-exports this crate for the ComposeCraft application's transition period.
 
 ## Public data contracts
 
@@ -29,15 +29,15 @@ The command returns a node ID, which is then used in `graph.connect`. See [contr
 
 ## Required evolution for production
 
-Animation time and frame context, channels/bit depth, color spaces and metadata, region-of-interest and tiled evaluation, frame cache invalidation, concurrent workers, GPU execution, stream/video IO, OFX plugin host, graph serialization migrations, and deterministic render diagnostics are not yet implemented. Do not build PhotoCraft's FX around private Natron UI types or around a second copy of this evaluator.
+Animation time and frame context, channels/bit depth, color spaces and metadata, region-of-interest and tiled evaluation, frame cache invalidation, concurrent workers, GPU execution, stream/video IO, OFX plugin host, graph serialization migrations, and deterministic render diagnostics are not yet implemented. Do not build PhotoCraft's FX around private reference editor UI types or around a second copy of this evaluator.
 
 The future PhotoCraft adapter must establish conversion rules between its internal image color representation and premultiplied linear pixels, including zero alpha, HDR and invalid numeric inputs. Those rules belong in a tested boundary layer, not duplicated throughout the graph engine.
 
 ## Initial image operations and host boundary
 
-The graph schema now supports `Read`, `Write`, `Background`, `Merge`, `Grade`, `ColorCorrect` and `Viewer` alongside prior compatible variants. The pure renderer treats Read as external input and Write as a pass-through output. File decoding, sequence expansion and saving are deliberately handled by `composecraft-automation`, which provides frames through `render_with_inputs`. This allows a later PhotoCraft FX host and frame sockets to feed the same engine without using the Natron GUI or making the shared library depend on disk/network APIs.
+The graph schema now supports `Read`, `Write`, `Background`, `Merge`, `Grade`, `ColorCorrect` and `Viewer` alongside prior compatible variants. The pure renderer treats Read as external input and Write as a pass-through output. File decoding, sequence expansion and saving are deliberately handled by `composecraft-automation`, which provides frames through `render_with_inputs`. This allows a later PhotoCraft FX host and frame sockets to feed the same engine without using the ComposeCraft GUI or making the shared library depend on disk/network APIs.
 
-The current compositing/color implementation is a functional CPU subset, not exact Natron/OFX parity. Before expanding shared versions, introduce stable schemas, operation fixtures, frame-color tests and backward-compatible serialization. See [I/O transports](io-transports.md) and [Natron compatibility](natron-compatibility.md).
+The current compositing/color implementation is a functional CPU subset, not exact complete OpenFX implementation. Before expanding shared versions, introduce stable schemas, operation fixtures, frame-color tests and backward-compatible serialization. See [I/O transports](io-transports.md) and [ComposeCraft editor contract](editor-contract.md).
 
 ## Editing topology without severing a pipeline
 

@@ -14,11 +14,11 @@ The host now negotiates declared Filter, General and Generator contexts against 
 
 ## OFX descriptor array contract — CC-OFX-DESCRIPTOR-ARRAYS-R12.4
 
-OpenFX Support libraries in the supplied Natron 2.6 source implement `ImageEffectDescriptor::addSupportedContext()` and `addSupportedBitDepth()` by calling `propGetDimension()` on `OfxImageEffectPropSupportedContexts` and `OfxImageEffectPropSupportedPixelDepths` **before adding the first value**. Arena's `ArcPluginFactory::describe()` exercises both calls. R12.3 did not define those effect descriptor properties until the plug-in wrote a value. The host returned `kOfxStatErrUnknown` for the initial dimensions; the plug-in could propagate `kOfxStatErrMissingHostFeature` at `OfxActionDescribe`. This explains the exact missing effect property in the operator's R12.3 log; the optional HWndInteractSuite request is unrelated to this failure.
+OpenFX Support libraries in the supplied archived reference release source implement `ImageEffectDescriptor::addSupportedContext()` and `addSupportedBitDepth()` by calling `propGetDimension()` on `OfxImageEffectPropSupportedContexts` and `OfxImageEffectPropSupportedPixelDepths` **before adding the first value**. Arena's `ArcPluginFactory::describe()` exercises both calls. R12.3 did not define those effect descriptor properties until the plug-in wrote a value. The host returned `kOfxStatErrUnknown` for the initial dimensions; the plug-in could propagate `kOfxStatErrMissingHostFeature` at `OfxActionDescribe`. This explains the exact missing effect property in the operator's R12.3 log; the optional HWndInteractSuite request is unrelated to this failure.
 
 The native property store now supports declaring typed properties with a zero-length value array, where `propGetDimension()` returns success with dimension 0. The effect descriptor starts with empty supported-contexts, supported-pixel-depths, and clip-preference-slave lists; the parameter set starts with an empty page order. Choice and Page parameter descriptors likewise start with zero-length option/child lists, and clearing these lists keeps the property declared. Empty properties remain present when a property set is cloned. These are default data structures for features already supported; no optional suite is faked, no additional OFX rendering capability is advertised and G'MIC's RGBA/full-frame compatibility path is unchanged.
 
-An independently authored fixture mirrors Arena/Natron Support's `GetDimension → SetString(index=dimension)` pattern for effect context, pixel depth, Choice options and Page children, including resetting and appending the Choice option again. The fixture fails on R12.3 and succeeds after this patch. Eleven native fixtures pass with GCC `-Wall -Wextra -Werror` and ASan/UBSan. The actual Windows `Arena.ofx` has not been executed here; a later failure at `DescribeInContext`, instance creation or rendering may identify other unsupported host contracts.
+An independently authored fixture mirrors Arena/reference editor Support's `GetDimension → SetString(index=dimension)` pattern for effect context, pixel depth, Choice options and Page children, including resetting and appending the Choice option again. The fixture fails on R12.3 and succeeds after this patch. Eleven native fixtures pass with GCC `-Wall -Wextra -Werror` and ASan/UBSan. The actual Windows `Arena.ofx` has not been executed here; a later failure at `DescribeInContext`, instance creation or rendering may identify other unsupported host contracts.
 
 # OpenFX host integrated into the pull/ROI graph engine
 
@@ -64,7 +64,7 @@ Advanced suites that are not provided return null from `fetchSuite`. Animation k
 - `ofx.add` takes `path` and `identifier`, verifies the plugin exists in the scanned catalog, discovers its input clips and creates an OFX graph node.
 - `ofx.parameter.set` takes node `id`, parameter `name` and a JSON scalar, string, boolean or 2–4-number array. Parameters remain in the node's JSON project representation and are picked up when rendering.
 
-The Properties inspector can use **Load Controls** to populate fields from the actual plugin descriptor without overwriting already stored overrides. Controls for scalar, boolean, string and numeric vector parameters are available. Complex OFX parameter UI, pages, choices, interact handles and custom controls are not yet a full fidelity Natron UI implementation.
+The Properties inspector can use **Load Controls** to populate fields from the actual plugin descriptor without overwriting already stored overrides. Controls for scalar, boolean, string and numeric vector parameters are available. Complex OFX parameter UI, pages, choices, interact handles and custom controls are not yet a full fidelity reference editor UI implementation.
 
 ## Integration and data ownership
 
@@ -98,7 +98,7 @@ Then, with an OFX plugin you trust, open `Layout → OpenFX Plugins…`, add a c
 
 ## License and provenance
 
-The `native/include/ofx*.h` files are copies of Open Effects Association public OpenFX C headers bundled with the supplied original ComposeCraft sources. Their third-party BSD-style copyright and license notices remain intact. The host implementation in `native/{host,properties,parameters,suites,fixture}.c` is independently written and does not transplant GPL Natron's application or host implementation.
+The `native/include/ofx*.h` files are copies of Open Effects Association public OpenFX C headers bundled with the supplied original ComposeCraft sources. Their third-party BSD-style copyright and license notices remain intact. The host implementation in `native/{host,properties,parameters,suites,fixture}.c` is independently written and does not transplant copyleft third-party application or host code.
 
 Primary specification: [OpenFX generic core API](https://openfx.readthedocs.io/en/main/Reference/ofxCoreAPI.html), [Image Effect API](https://openfx.readthedocs.io/en/main/Reference/ofxImageEffectAPI.html) and [Image Clip Suite](https://openfx.readthedocs.io/en/main/Reference/suites/ofxImageEffectSuiteReference.html).
 
@@ -164,15 +164,15 @@ Other OFX plugin identifiers keep the R09.1 strict component negotiation and til
 
 ## Required OFX host properties — CC-OFX-HOST-PROPERTIES-R12.2
 
-The supplied Natron 2.6 OpenFX Support library validates mandatory OFX host property names during `OfxActionLoad`. The ComposeCraft C host now declares the relevant properties, including contexts, app/API version, the two-dimensional page row/column property, fielding/frame-rate capability and animation/custom interaction capability flags. Feature values are conservative, reflecting the current implementation, rather than copying Natron's supported values blindly. The parameter count is bounded to the current 128-entry table.
+The supplied archived reference release OpenFX Support library validates mandatory OFX host property names during `OfxActionLoad`. The ComposeCraft C host now declares the relevant properties, including contexts, app/API version, the two-dimensional page row/column property, fielding/frame-rate capability and animation/custom interaction capability flags. Feature values are conservative, reflecting the current implementation, rather than copying the reference implementation's supported values blindly. The parameter count is bounded to the current 128-entry table.
 
-Natron 2.6 itself compiles out the `OfxVegasKeyframeSuite` fetch branch (`HostSupport/src/ofxhImageEffect.cpp`) while its plugin Support Library requests this suite as optional. Consequently, the failure report now clearly labels the last unavailable suite request as potentially optional; the plugin's returned error status is not proof the optional suite caused the error. Do not add a fake table of function pointers for this suite just to let plugins pass initialization.
+archived reference release itself compiles out the `OfxVegasKeyframeSuite` fetch branch (`HostSupport/src/ofxhImageEffect.cpp`) while its plugin Support Library requests this suite as optional. Consequently, the failure report now clearly labels the last unavailable suite request as potentially optional; the plugin's returned error status is not proof the optional suite caused the error. Do not add a fake table of function pointers for this suite just to let plugins pass initialization.
 
 The R12.2 C validation fixture passes without this suite, including with ASan/UBSan. Real `CImg.ofx` has not been tested and may still need other genuinely implemented capabilities. This is a host property contract fix, not a claim of broad third-party OFX compatibility.
 
 ## Arena descriptor interoperability — CC-OFX-ARENA-COMPAT-R12.3
 
-The operator's `net.fxarena.openfx.Morphology` returns status 4 at `OfxActionDescribe`, with the last unavailable suite request `OfxHWndInteractSuite v1`. The latter is optional in the supplied Natron 2.6 OpenFX Support library, so an unavailable suite alone cannot establish the root cause. The Arena source describes Filter and General contexts, float pixels, non-tiled processing and a safe render-threading declaration. Its OpenFX Support wrapper expects standard descriptor defaults before invoking the effect-specific `describe` method.
+The operator's `net.fxarena.openfx.Morphology` returns status 4 at `OfxActionDescribe`, with the last unavailable suite request `OfxHWndInteractSuite v1`. The latter is optional in the supplied archived reference release OpenFX Support library, so an unavailable suite alone cannot establish the root cause. The Arena source describes Filter and General contexts, float pixels, non-tiled processing and a safe render-threading declaration. Its OpenFX Support wrapper expects standard descriptor defaults before invoking the effect-specific `describe` method.
 
 The C host now provides the standard descriptor values for labels, grouping, plugin frame threading, single-instance semantics, render thread-safety, overlay interact pointer, sequential-render and field-render flags, and the OFX default tile/multi-resolution flags. Plugins may override the defaults during their describe action. Message Suite V2 is exposed with real persistent-message and clear operations; V1 is still available. MultiThreadSuite executes each requested callback index exactly once in a serial schedule and advertises one CPU. These changes do not change native plugin loading, image buffer formats, the working G'MIC RGBA compatibility profile or the pull/ROI engine.
 
@@ -182,7 +182,7 @@ Ten native fixtures passed under GCC with AddressSanitizer and UndefinedBehavior
 
 ## Arena rendering and image metadata (CC-OFX-ARENA-RENDER-GUARD-R12.5)
 
-Arena Swirl progressed to `OfxImageEffectActionRender` on R12.4 but returned OFX status 4. The Natron 2.6 OpenFX Support Library's `ImageBase` constructor requires `OfxImagePropUniqueIdentifier`; ComposeCraft had omitted it from both Source and Output image property sets. The host now provides a per-render/clip image identifier and unity image render scale. This fixes a concrete host contract violation without changing the RGBA/ROI pipeline or G'MIC's compatibility mode. An OFX native fixture reproduces the status-4 failure before the property is added and passes afterwards. Real Arena DLL rendering remains unverified until tested on Windows.
+Arena Swirl progressed to `OfxImageEffectActionRender` on R12.4 but returned OFX status 4. The archived reference release OpenFX Support Library's `ImageBase` constructor requires `OfxImagePropUniqueIdentifier`; ComposeCraft had omitted it from both Source and Output image property sets. The host now provides a per-render/clip image identifier and unity image render scale. This fixes a concrete host contract violation without changing the RGBA/ROI pipeline or G'MIC's compatibility mode. An OFX native fixture reproduces the status-4 failure before the property is added and passes afterwards. Real Arena DLL rendering remains unverified until tested on Windows.
 
 To reduce diagnostic flooding from failed OFX nodes, Viewer suppresses repeated evaluation of the same failed dependency key. If the connected node changes during slider dragging, it waits for a 220 ms quiet period before retrying. Successful interactive rendering is not delayed. Manual Refresh forces a fresh attempt.
 
@@ -194,7 +194,7 @@ The host now distinguishes BeginSequenceRender, Render, and EndSequenceRender fa
 
 ## R12.7 — Render quality arguments
 
-Natron 2.6 supplies OpenFX 1.4 `OfxImageEffectPropRenderQualityDraft=0` and the optional Vegas `OfxImageEffectPropRenderQuality` string (empty for the default Best quality) in Render action arguments. The present native host now provides the same values without advertising a draft renderer. A native fixture checks those arguments. Arena Swirl previously reported the Vegas name as the last missing property while returning status 4, but this property is optional in the OpenFX Support implementation, so further Windows testing is still required.
+archived reference release supplies OpenFX 1.4 `OfxImageEffectPropRenderQualityDraft=0` and the optional Vegas `OfxImageEffectPropRenderQuality` string (empty for the default Best quality) in Render action arguments. The present native host now provides the same values without advertising a draft renderer. A native fixture checks those arguments. Arena Swirl previously reported the Vegas name as the last missing property while returning status 4, but this property is optional in the OpenFX Support implementation, so further Windows testing is still required.
 
 ## Browser and host compatibility — R12.9
 

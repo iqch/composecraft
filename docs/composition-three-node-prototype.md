@@ -26,7 +26,7 @@ All evaluation parameters for a prepared execution are in `PreparedGraph.render`
 
 ## Verification on Windows
 
-From the root of the Natron / ComposeCraft source tree, after extracting this patch **over the previously delivered core split patch**:
+From the root of the reference editor / ComposeCraft source tree, after extracting this patch **over the previously delivered core split patch**:
 
 ```cmd
 scripts\build\build.cmd core-check

@@ -10,11 +10,11 @@ On R12.16, the user demonstrated a normal-size floating OpenFX Plugins window ov
 
 ## Source diagnosis
 
-`NatronApp::viewer` used the raw `pointer_hover_pos` rectangle check for zoom and middle-button pan. Drawing the OpenFX Browser later in the egui pass does not invalidate raw `InputState` readings made in the underlying `CentralPanel`. Graph used a manual rectangle for one floating window, and global graph shortcuts also used an incomplete rectangle exclusion. The pinned `storytold/egui` revision `e9711ca9b69772f875ae0d1cef1977ff8c16234d` registers a background layer and exposes `Context::layer_id_at(position)` for topmost interactive area hit testing; it also exposes `Ui::layer_id()` and `PointerState::button_pressed`.
+the former Viewer method used the raw `pointer_hover_pos` rectangle check for zoom and middle-button pan. Drawing the OpenFX Browser later in the egui pass does not invalidate raw `InputState` readings made in the underlying `CentralPanel`. Graph used a manual rectangle for one floating window, and global graph shortcuts also used an incomplete rectangle exclusion. The pinned `storytold/egui` revision `e9711ca9b69772f875ae0d1cef1977ff8c16234d` registers a background layer and exposes `Context::layer_id_at(position)` for topmost interactive area hit testing; it also exposes `Ui::layer_id()` and `PointerState::button_pressed`.
 
 ## Implementation
 
-- Added a shared region/egui-layer ownership predicate and a small middle-drag state predicate in `apps/natron-rust/src/gui.rs`.
+- Added a shared region/egui-layer ownership predicate and a small middle-drag state predicate in the earlier GUI source file.
 - Both Viewer and Node Graph accept raw wheel/drag input only when their background layer owns the pointer. The result follows the current topmost window, including popups and other floating windows, rather than a hard-coded OpenFX Browser rectangle.
 - Middle-button drag begins on a button-down event inside the eligible canvas, continues only while its layer owns the pointer and stops on release or on entering an overlay. A held button from a floating window cannot initiate pan when crossing into a canvas.
 - Underlying graph moving ports, node dragging, wire connection and node splice completion are guarded when a higher-layer window is under the pointer. In-progress state is cleared normally when the button is released.

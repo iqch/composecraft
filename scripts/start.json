@@ -1,0 +1,177 @@
+{
+  "graph": {
+    "next_id": 9,
+    "nodes": [
+      {
+        "color": null,
+        "description": "",
+        "disabled": false,
+        "id": 6,
+        "input_outputs": [
+          0
+        ],
+        "inputs": [
+          8
+        ],
+        "name": "Viewer",
+        "op": {
+          "kind": "viewer"
+        },
+        "outputs": [
+          {
+            "kind": "rgba_image",
+            "name": "RGBA"
+          }
+        ],
+        "reference": null
+      },
+      {
+        "color": null,
+        "description": "",
+        "disabled": false,
+        "id": 8,
+        "input_outputs": [
+          0
+        ],
+        "inputs": [
+          null
+        ],
+        "name": "Background",
+        "op": {
+          "height": 1080,
+          "kind": "background",
+          "rgba": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "width": 1920
+        },
+        "outputs": [
+          {
+            "kind": "rgba_image",
+            "name": "raster"
+          }
+        ],
+        "reference": null
+      }
+    ],
+    "version": 1
+  },
+  "settings": {
+    "first_frame": 1,
+    "frame_rate": 24.0,
+    "height": 360,
+    "last_frame": 100,
+    "width": 640
+  },
+  "ui": {
+    "active_tool_tab": 0,
+    "console_visible": false,
+    "container_layouts": {
+      "": {
+        "pan": [
+          299.5777587890625,
+          2.8868408203125
+        ],
+        "ports": {
+          "6": {
+            "extra_outputs": [],
+            "inputs": [
+              {
+                "side": "top",
+                "t": 0.5
+              }
+            ],
+            "output": {
+              "side": "bottom",
+              "t": 0.5
+            }
+          },
+          "8": {
+            "extra_outputs": [],
+            "inputs": [
+              {
+                "side": "top",
+                "t": 0.5
+              }
+            ],
+            "output": {
+              "side": "bottom",
+              "t": 0.5
+            }
+          }
+        },
+        "positions": {
+          "6": [
+            84.4285888671875,
+            290.06005859375
+          ],
+          "8": [
+            77.0,
+            71.0
+          ]
+        },
+        "zoom": 1.0832871198654175
+      }
+    },
+    "graph_above_viewer": false,
+    "graph_collapsed": false,
+    "inspector_collapsed": false,
+    "inspector_on_left": false,
+    "inspector_tabs": {
+      "6": 0,
+      "8": 0
+    },
+    "inspector_width": 420.0,
+    "onscreen_slider_positions": {},
+    "pinned_inspectors": [],
+    "ports": {
+      "6": {
+        "extra_outputs": [],
+        "inputs": [
+          {
+            "side": "top",
+            "t": 0.5
+          }
+        ],
+        "output": {
+          "side": "bottom",
+          "t": 0.5
+        }
+      },
+      "8": {
+        "extra_outputs": [],
+        "inputs": [
+          {
+            "side": "top",
+            "t": 0.5
+          }
+        ],
+        "output": {
+          "side": "bottom",
+          "t": 0.5
+        }
+      }
+    },
+    "positions": {
+      "6": [
+        84.4285888671875,
+        290.06005859375
+      ],
+      "8": [
+        77.0,
+        71.0
+      ]
+    },
+    "render_queue_visible": false,
+    "timeline_at_top": false,
+    "timeline_pinned": true,
+    "tool_dock_height": 245.0,
+    "viewer_collapsed": false,
+    "viewer_height": 447.0,
+    "workspace_collapsed": false
+  },
+  "version": 1
+}

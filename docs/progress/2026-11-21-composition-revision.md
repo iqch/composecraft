@@ -1,4 +1,4 @@
-# Natron Writer revision correction — 2026-11-21
+# reference editor Writer revision correction — 2026-11-21
 
 The composition graph revision and the render engine's cancellation generation are
 different counters. `RenderStream` emitted stripes with the internal generation,

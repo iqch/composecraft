@@ -1,17 +1,16 @@
-# Shaders in ComposeCraft: Natron GLSL/Shadertoy and native WGSL
+# Shader execution in ComposeCraft: GLSL, OpenFX and native WGSL
 
-## Existing Natron shaders
+## GLSL and OpenFX plug-ins
 
-Natron's Shadertoy OpenFX plug-in runs fragment shaders in GLSL (Shadertoy dialect), not WGSL. The entry point is `void mainImage(out vec4 fragColor, in vec2 fragCoord)`. Typical uniforms include `iResolution`, `iTime`, `iFrame`, and image inputs `iChannel0` through `iChannel3`. This is a GPU effect implemented by the plug-in's OpenGL host. The ComposeCraft OFX host cannot claim full Shadertoy execution merely because it can scan and instantiate the plug-in; the required OpenFX OpenGL host/render suites must work first. Do not silently replace Shadertoy with a CPU-only approximation.
+Some external OpenFX plug-ins accept Shadertoy-style GLSL fragment programs with an
+entry point such as `void mainImage(out vec4 fragColor, in vec2 fragCoord)`.
+Common uniforms include `iResolution`, `iTime`, `iFrame` and `iChannel0` through
+`iChannel3`. Scanning or describing such a plug-in does not establish support for its
+OpenGL rendering requirements. The ComposeCraft OpenFX host must implement and validate
+the required suites before claiming working shader execution.
 
-Authoritative references:
-
-- Natron 2.6 Shadertoy manual: https://natron.readthedocs.io/en/rb-2.6/plugins/net.sf.openfx.Shadertoy.html
-- Plug-in source: https://github.com/NatronGitHub/openfx-misc/tree/master/Shadertoy
-- Shadertoy presets and community examples: https://github.com/NatronGitHub/composecraft-plugins/tree/master/Shadertoy
-- Community plug-ins: https://github.com/NatronGitHub/composecraft-plugins
-
-The Shadertoy `.frag.glsl` presets shipped by Natron are independent of the JSON per-node parameter presets described in `docs/presets.md`. A GLSL program or its external texture resources must not be represented as a parameter-only preset without a resource-linking and shader-source contract.
+A `.frag.glsl` shader source and its texture resources are not equivalent to a
+parameter-only JSON preset. They require explicit source and resource contracts.
 
 ## Proposed native WGSL kernel
 

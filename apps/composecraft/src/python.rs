@@ -1,6 +1,6 @@
 use composecraft_automation::Controller;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::PyDict;
 use pyo3::exceptions::PyRuntimeError;
 use serde_json::Value;
 use std::ffi::CString;
@@ -21,6 +21,16 @@ fn _execute_json(method: &str, params_json: &str) -> PyResult<String> {
     let value = locked.execute(method, &params).map_err(PyRuntimeError::new_err)?;
     serde_json::to_string(&value).map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
+
+const OBJECTS: &str = include_str!("python_objects.py");
+const QT_BRIDGE: &str = include_str!("python_qt.py");
+const MENU_BRIDGE: &str = include_str!("python_menu.py");
+
+#[pyfunction]
+fn _menu_asset_roots() -> Vec<String> {
+    composecraft_automation::assets::asset_roots().into_iter().map(|p| p.to_string_lossy().into_owned()).collect()
+}
+
 
 const BOOTSTRAP: &str = r#"
 import contextlib as _contextlib
@@ -104,10 +114,14 @@ impl PythonHost {
         Python::attach(|py| {
             let module = PyModule::new(py, "composecraft")?;
             module.add_function(wrap_pyfunction!(_execute_json, &module)?)?;
+            module.add_function(wrap_pyfunction!(_menu_asset_roots, &module)?)?;
             py.import("sys")?.getattr("modules")?.set_item("composecraft", &module)?;
             let namespace = PyDict::new(py);
             namespace.set_item("__name__", "__main__")?;
             py.run(CString::new(BOOTSTRAP).expect("static bootstrap").as_c_str(), Some(&namespace), Some(&namespace))?;
+            py.run(CString::new(OBJECTS).expect("embedded objects").as_c_str(), Some(&namespace), Some(&namespace))?;
+            py.run(CString::new(QT_BRIDGE).expect("embedded Qt bridge").as_c_str(), Some(&namespace), Some(&namespace))?;
+            py.run(CString::new(MENU_BRIDGE).expect("embedded menu bridge").as_c_str(), Some(&namespace), Some(&namespace))?;
             Ok(Self { module: module.unbind(), namespace: namespace.unbind() })
         })
     }
@@ -120,58 +134,126 @@ impl PythonHost {
         Python::attach(|py| self.module.bind(py).getattr("_console_push")?.call1((line,))?.extract())
     }
 
+    pub fn shutdown_qt(&self) -> PyResult<()> {
+        Python::attach(|py| { self.module.bind(py).getattr("_qt_shutdown")?.call0()?; Ok(()) })
+    }
+
+    pub fn pump_qt(&self) -> PyResult<bool> {
+        Python::attach(|py| self.module.bind(py).getattr("_qt_tick")?.call0()?.extract())
+    }
+
     pub fn reset_console(&self) -> PyResult<()> {
         Python::attach(|py| { self.module.bind(py).getattr("_console_reset")?.call0()?; Ok(()) })
     }
 
-    pub fn menu_names(&self) -> PyResult<Vec<String>> {
+    pub fn drain_ui_events(&self) -> PyResult<(Vec<String>, bool)> {
+        Python::attach(|py| self.module.bind(py).getattr("_drain_ui_events")?.call0()?.extract())
+    }
+
+    pub fn menu_snapshot(&self) -> PyResult<Value> {
         Python::attach(|py| {
-            let module = self.module.bind(py);
-            let binding = module.getattr("_menu_items")?;
-            let items = binding.cast::<PyList>()?;
-            let mut names = Vec::new();
-            for item in items.iter() {
-                let pair = item.cast::<PyTuple>()?;
-                names.push(pair.get_item(0)?.extract::<String>()?);
-            }
-            Ok(names)
+            let raw: String = self.module.bind(py).getattr("_menu_snapshot")?.call0()?.extract()?;
+            serde_json::from_str(&raw).map_err(|e| PyRuntimeError::new_err(e.to_string()))
         })
     }
 
-    pub fn run_menu(&self, index: usize) -> PyResult<String> {
-        Python::attach(|py| self.module.bind(py).getattr("_run_menu")?.call1((index,))?.extract())
+    pub fn run_menu_id(&self, id: u64) -> PyResult<String> {
+        self.eval(&format!("composecraft._menu_invoke({id})"))
     }
 
     pub fn run_setup(&self) -> Result<Vec<String>, String> {
         let mut messages = Vec::new();
-        let candidates = setup_candidates();
-        for path in candidates {
-            if !path.is_file() { continue; }
-            let code = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let source = CString::new(code).map_err(|_| format!("{}: contains NUL", path.display()))?;
-            let script_dir = path.parent().unwrap_or_else(|| Path::new(".")).to_string_lossy().to_string();
-            let result: PyResult<()> = Python::attach(|py| {
-                py.import("sys")?.getattr("path")?.call_method1("insert", (0, script_dir))?;
-                py.run(source.as_c_str(), Some(self.namespace.bind(py)), Some(self.namespace.bind(py)))
-            });
-            match result {
-                Ok(_) => messages.push(format!("Loaded {}", path.display())),
-                Err(e) => messages.push(format!("Startup failed in {}: {e}", path.display())),
+        let roots = setup_roots();
+        Python::attach(|py| -> PyResult<()> {
+            let path = py.import("sys")?.getattr("path")?;
+            for root in roots.iter().rev().filter(|root| root.is_dir()) {
+                path.call_method1("insert", (0, root.to_string_lossy().as_ref()))?;
             }
-            break;
+            Ok(())
+        }).map_err(|error| error.to_string())?;
+        for path in unique_setup_files(&roots) {
+            let result: Result<(), String> = (|| {
+                let code = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let source = CString::new(code).map_err(|_| "contains NUL".to_owned())?;
+                Python::attach(|py| {
+                    let namespace = self.namespace.bind(py);
+                    namespace.set_item("__file__", path.to_string_lossy().as_ref())?;
+                    py.run(source.as_c_str(), Some(namespace), Some(namespace))
+                }).map_err(|error| error.to_string())
+            })();
+            match result {
+                Ok(()) => messages.push(format!("Loaded {}", path.display())),
+                Err(error) => messages.push(format!("Startup failed in {}: {error}", path.display())),
+            }
         }
         Ok(messages)
     }
 }
 
-fn setup_candidates() -> Vec<PathBuf> {
+fn path_identity(path: &Path) -> String {
+    let normalized = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let text = normalized.to_string_lossy().into_owned();
+    if cfg!(windows) { text.to_lowercase() } else { text }
+}
+
+fn dedup_roots(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    paths.into_iter().filter(|path| seen.insert(path_identity(path))).collect()
+}
+
+fn unique_setup_files(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    roots.iter().map(|root| root.join("userSetup.py"))
+        .filter(|path| path.is_file() && seen.insert(path_identity(path))).collect()
+}
+
+fn split_script_roots(value: &std::ffi::OsStr) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    if let Some(dir) = std::env::var_os("COMPOSECRAFT_SCRIPTS_DIR") { roots.push(PathBuf::from(dir)); }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() { roots.push(dir.join("scripts").join("python")); }
+    for entry in value.to_string_lossy().split(';') {
+        let entry = entry.trim().trim_matches('"');
+        if entry.is_empty() { continue; }
+        let path = PathBuf::from(entry);
+        if !roots.contains(&path) { roots.push(path); }
     }
-    roots.push(PathBuf::from("scripts/python"));
-    roots.into_iter().map(|path| path.join("userSetup.py")).collect()
+    dedup_roots(roots)
+}
+
+fn setup_roots() -> Vec<PathBuf> {
+    let mut roots = std::env::var_os("COMPOSECRAFT_SCRIPTS_DIR")
+        .map(|value| split_script_roots(&value)).unwrap_or_default();
+    let mut fallback = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() { fallback.push(dir.join("scripts").join("python")); }
+    }
+    fallback.push(PathBuf::from("scripts/python"));
+    roots.extend(fallback);
+    dedup_roots(roots)
+}
+
+#[cfg(test)]
+mod script_roots_tests {
+    use super::*;
+
+    #[test]
+    fn semicolon_paths_trim_quotes_deduplicate_and_keep_priority() {
+        let roots = split_script_roots(std::ffi::OsStr::new(r#" C:\first ; "D:\second" ; ; C:\first "#));
+        assert_eq!(roots, vec![PathBuf::from(r"C:\first"), PathBuf::from(r"D:\second")]);
+    }
+
+    #[test]
+    fn startup_files_execute_in_root_order_once() {
+        let base = std::env::temp_dir().join(format!("cc-python-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let first = base.join("first");
+        let second = base.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(first.join("userSetup.py"), "pass").unwrap();
+        std::fs::write(second.join("userSetup.py"), "pass").unwrap();
+        let files = unique_setup_files(&[first.clone(), second.clone(), first.join("."), second]);
+        assert_eq!(files, vec![first.join("userSetup.py"), base.join("second/userSetup.py")]);
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }
 
 pub fn run_file(file: &str) -> Result<(), Box<dyn std::error::Error>> {

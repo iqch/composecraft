@@ -13,6 +13,8 @@ mod fx_session;
 #[cfg(feature = "python")]
 mod python;
 
+mod mcp;
+
 use composition_core::{GraphInputAdapter, JsonGraphAdapter, NodeOp};
 use composition_engine::{render_prepared, FrameSources};
 use composecraft_automation::Controller;
@@ -50,6 +52,7 @@ pub fn main_entry() {
 fn dispatch(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if matches!(args.first().map(String::as_str), Some("help" | "--help" | "-h")) { help(); return Ok(()); }
     if matches!(args.first().map(String::as_str), Some("agent")) && args.len() == 1 { return agent(); }
+    if matches!(args.first().map(String::as_str), Some("mcp")) { return mcp::serve(&args[1..]); }
     if matches!(args.first().map(String::as_str), Some("demo")) && args.len() == 1 { return demo(); }
     if matches!(args.first().map(String::as_str), Some("check")) && args.len() == 1 { return check(); }
     if matches!(args.first().map(String::as_str), Some("compose-check")) && args.len() == 2 { return compose_check(&args[1]); }
@@ -108,7 +111,8 @@ fn help() {
     println!("  cc --composition-session - PhotoCraft Composition editor session");
     println!("  cc --anicraft-effect-file SCRIPT.json --anicraft-effect-raster FRAME.png --anicraft-effect-title TITLE - embedded AniCraft editor");
     println!("  composecraft demo     - render a sample graph in CLI");
-    println!("  composecraft agent    - JSON lines on stdin (NOT MCP)");
+    println!("  composecraft agent    - legacy JSON lines on stdin (NOT MCP)");
+    println!("  composecraft-cli mcp --automation-read-root DIR --automation-write-root DIR - restricted stdio MCP tools");
     println!("  composecraft check    - validate demo graph");
     println!("  composecraft-cli compose-check SCRIPT.json          - validate and normalize a script");
     println!("  composecraft-cli compose-render SCRIPT.json OUT.rgba32f - render pixels to raw linear-premultiplied RGBA32F");

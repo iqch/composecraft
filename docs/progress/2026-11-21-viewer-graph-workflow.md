@@ -2,7 +2,7 @@
 
 ## Goal
 
-Continue the original-Natron interaction pass using the supplied Natron 2.6 sources and `Documentation/source/guide/_images/interface_full_02.jpg` as a reference. Maintain the PhotoCraft-compatible pinned egui fork and current command-controller boundaries.
+Continue the original-reference editor interaction pass using the supplied archived reference release sources and `Documentation/source/guide/_images/interface_full_02.jpg` as a reference. Maintain the PhotoCraft-compatible pinned egui fork and current command-controller boundaries.
 
 ## Changes
 

@@ -2,7 +2,7 @@
 
 ## Shared command dispatcher
 
-`composecraft-automation::Controller` owns the graph and project settings. GUI, Python and CLI call its `execute(method, params)` implementation; the socket listener forwards allowed JSON-lines requests to the same controller. Python executes through `natron.execute`. A GUI action and a script command should produce identical document mutations.
+`composecraft-automation::Controller` owns the graph and project settings. GUI, Python and CLI call its `execute(method, params)` implementation; the socket listener forwards allowed JSON-lines requests to the same controller. Python executes through `legacy execute entry point`. A GUI action and a script command should produce identical document mutations.
 
 ## Headless stdin transport
 
@@ -47,9 +47,9 @@ This is a restricted local control service, not a complete security sandbox. A v
 Use the same command objects from Python:
 
 ```python
-import natron
+import reference editor
 
-result = natron.execute("graph.add", {"name": "Background", "op": {"kind": "background", "rgba": [0.2, 0.3, 0.5, 1.0]}})
+result = legacy execute entry point("graph.add", {"name": "Background", "op": {"kind": "background", "rgba": [0.2, 0.3, 0.5, 1.0]}})
 print(result)
 ```
 

@@ -8,7 +8,7 @@ The OpenFX browser previously opened with a 1080×680 default size and allowed c
 
 ## OFX render diagnostics
 
-Natron 2.6 OpenFX Support reads OfxImageEffectPropRenderPlanes with throwOnFailure=false; absence of this optional extension does not establish the cause of Swirl's status 4. No fake multi-plane extension has been added.
+archived reference release OpenFX Support reads OfxImageEffectPropRenderPlanes with throwOnFailure=false; absence of this optional extension does not establish the cause of Swirl's status 4. No fake multi-plane extension has been added.
 
 OFX image property sets now record missing-property probes against Source and Output on release; after a failed native render, diagnostics include the relevant image probe, and missing clip/effect/parameter properties collected during that render. These are diagnostic observations and may represent optional probes. The existing G'MIC RGBA/full-frame compatibility behavior is unchanged.
 

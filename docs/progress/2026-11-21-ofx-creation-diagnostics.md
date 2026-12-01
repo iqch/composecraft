@@ -21,7 +21,7 @@ Pressing Add in the OpenFX browser did not create a visible node and gave no act
 
 ## Test on Windows
 
-1. Extract the patch into the Natron project root, preserving paths; run `scripts\build\build.cmd rebuild`.
+1. Extract the patch into the ComposeCraft project root, preserving paths; run `scripts\build\build.cmd rebuild`.
 2. Open `Layout → OpenFX Plugins`, rescan and select one installed effect.
 3. Click Inspect. Confirm that the report shows either the discovered context, clips and parameters or a concrete initialization error.
 4. Click Add effect node. Confirm either a selected node in Node Graph, or a persistent red failure report naming the stage and code.

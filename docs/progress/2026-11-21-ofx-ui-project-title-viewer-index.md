@@ -10,7 +10,7 @@
 ## How to test on Windows
 
 1. Rebuild with `scripts\build\build.cmd rebuild`.
-2. Create a new document. Expect `Untitled — Natron Rust` in the title; change a node and check the modification indicator; save and check the filename.
+2. Create a new document. Expect `Untitled — reference editor Rust` in the title; change a node and check the modification indicator; save and check the filename.
 3. Create multiple Viewer nodes. Check that their Viewer strip buttons start with numeric indices.
 4. Open `Layout → OpenFX Plugins…`, choose a discovered compatible effect, and press `Add effect node`.
 5. Confirm that the node is created without an input-count mismatch and its controls appear in Properties.

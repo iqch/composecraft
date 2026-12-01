@@ -34,11 +34,11 @@ This log records accepted project design choices; open questions remain in the r
 
 ## 2026-11-20 — Single shared Rust evaluator
 
-**Decision:** implement one `compositor-core` crate serving ComposeCraft and, eventually, PhotoCraft's layer FX. Avoid copying the evaluator into each application. Keep the crate in the Natron workspace at first and extract it when both applications consume it. **Status:** crate created; PhotoCraft adapter pending.
+**Decision:** implement one `compositor-core` crate serving ComposeCraft and, eventually, PhotoCraft's layer FX. Avoid copying the evaluator into each application. Keep the crate in the ComposeCraft workspace at first and extract it when both applications consume it. **Status:** crate created; PhotoCraft adapter pending.
 
 ## 2026-11-20 — Independent implementation and licensing boundary
 
-**Decision:** build new compositor algorithms without transplanting the GPLv2-or-later Natron C++ implementation into the shared crate. Keep the project code intended for MIT OR Apache-2.0 distribution; verify each dependency independently. **Status:** core written independently; future plugin/library licensing review remains mandatory.
+**Decision:** build new compositor algorithms without transplanting the GPLv2-or-later reference editor C++ implementation into the shared crate. Keep the project code intended for MIT OR Apache-2.0 distribution; verify each dependency independently. **Status:** core written independently; future plugin/library licensing review remains mandatory.
 
 ## 2026-11-20 — PhotoCraft GUI family
 
@@ -68,22 +68,22 @@ This log records accepted project design choices; open questions remain in the r
 
 **Decision:** adapt to the pinned egui fork's actual `App::ui` and layout API instead of changing the GUI toolkit or replacing the fork. **Status:** replacement source supplied; compilation and GUI smoke test pending operator feedback.
 
-## 2026-11-20 — Natron UX and Read/Write remoting policy
+## 2026-11-20 — ComposeCraft UX and Read/Write remoting policy
 
-Accepted from operator feedback: model the original Natron's menu names, menu placement, keyboard shortcuts and panel layout; PhotoCraft provides only a compatible Rust GUI/automation stack, not a replacement UX. Read/Write must be designed for agent and socket transports as well as files. Implement a remoting ON/OFF control in the top menu and a command-line opt-in. The current listener is loopback-only and token-protected with an explicit non-filesystem allowlist; binary image streaming and scoped filesystem access are separate future milestones. Read/Write file operations and the render queue remain in `composecraft-automation`, not in the shared pure frame evaluator. See [Natron compatibility](natron-compatibility.md) and [I/O transports](io-transports.md).
+Accepted from operator feedback: define a coherent ComposeCraft menu hierarchy, shortcuts and panel layout; PhotoCraft provides reusable Rust GUI/automation techniques, not the ComposeCraft product requirements. Read/Write must be designed for agent and socket transports as well as files. Implement a remoting ON/OFF control in the top menu and a command-line opt-in. The current listener is loopback-only and token-protected with an explicit non-filesystem allowlist; binary image streaming and scoped filesystem access are separate future milestones. Read/Write file operations and the render queue remain in `composecraft-automation`, not in the shared pure frame evaluator. See [ComposeCraft editor contract](editor-contract.md) and [I/O transports](io-transports.md).
 
-## 2026-11-21 — Document-owned GUI state and original Natron interaction
+## 2026-11-21 — Document-owned GUI state and ComposeCraft interaction
 
-Node connector positions, node coordinates, primary panel orientation and sizes, and the overlay Timeline pin belong to the project document in the optional `ui` object. They are not stored in the independent compositor graph. The only source of rendering semantics remains the graph; visual placement must never change evaluation. `graph.duplicate` duplicates upstream links and the GUI copies the node's port layout. This also provides a future place for agent-visible layout state, without coupling PhotoCraft to Natron's UI.
+Node connector positions, node coordinates, primary panel orientation and sizes, and the overlay Timeline pin belong to the project document in the optional `ui` object. They are not stored in the independent compositor graph. The only source of rendering semantics remains the graph; visual placement must never change evaluation. `graph.duplicate` duplicates upstream links and the GUI copies the node's port layout. This also provides a future place for agent-visible layout state, without coupling PhotoCraft to the reference implementation's UI.
 
-Use Natron SequenceParsing semantics for common file patterns as a source of intended behavior. Implement a clean-room Rust subset. Native file chooser behavior does not authorize remote filesystem operations. The first EXR implementation preserves linear float channels, not advanced multilayer or OCIO metadata.
+Use documented sequence filename pattern semantics for common file patterns as a source of intended behavior. Implement a clean-room Rust subset. Native file chooser behavior does not authorize remote filesystem operations. The first EXR implementation preserves linear float channels, not advanced multilayer or OCIO metadata.
 
 The PhotoCraft color picker and AniCraft REPL are useful reference implementations but should not be copied blindly or claimed as embedded when their current implementation is not verified. A consistent native egui RGBA picker and an improved Python console provide immediate value; exact parity is a follow-up task requiring integration evidence and tests.
 
 
 ## 2026-11-21: metadata, connection editing and plug-in catalog
 
-Decision: keep per-node description and color in the shared serializable graph because they are part of node identity and must survive duplication, project exchange and agent operations. Keep connector locations in GUI-specific project metadata because they are solely a layout preference. Make insertion a single validated graph command rather than a GUI sequence of speculative connects. Present the original Natron documentation's plug-in catalog as an explicitly unsupported inventory for nodes that have no Rust implementation; do not invent OFX runtime behavior.
+Decision: keep per-node description and color in the shared serializable graph because they are part of node identity and must survive duplication, project exchange and agent operations. Keep connector locations in GUI-specific project metadata because they are solely a layout preference. Make insertion a single validated graph command rather than a GUI sequence of speculative connects. Present the legacy archival reference documentation's plug-in catalog as an explicitly unsupported inventory for nodes that have no Rust implementation; do not invent OFX runtime behavior.
 
 ## 2026-11-22 — ComposeCraft and independently consumable composition crates
 
@@ -91,7 +91,7 @@ Decision: keep per-node description and color in the shared serializable graph b
 
 **Inputs:** a `GraphInputAdapter` normalizes JSON now and other graph schemas later. The resulting `PreparedGraph` contains the calculation graph, output, canvas, frame/range, FPS and scheduling settings. `ui` is serializable editor state, ignored by computation. The engine takes this prepared graph and a host-supplied pixel source. USD-inspired composition is a future adapter/semantics layer, not a dependency on a USD SDK.
 
-**Rollout:** Natron/ComposeCraft GUI and headless tests first, then PhotoCraft, AniCraft and VectorCraft once APIs stabilize. Do not move PhotoCraft rendering responsibilities into a running GUI process.
+**Rollout:** ComposeCraft GUI and headless tests first, then PhotoCraft, AniCraft and VectorCraft once APIs stabilize. Do not move PhotoCraft rendering responsibilities into a running GUI process.
 
 ## 2026-11-22 — Timeline event channel and runtime evaluation frame
 
@@ -142,7 +142,7 @@ The rendered output has its own dependency identity. Unrelated graph mutations m
 
 ## 2026-11-23 — OFX host descriptions must match actual capabilities
 
-**Decision:** Match mandatory OFX host property schemas observed in the Natron 2.6 OpenFX Support implementation, but do not advertise unimplemented animation, custom interactivity or pixel depths. `kOfxStatErrMissingHostFeature` and a last missing suite reference do not establish that the suite is required; the upstream optional `OfxVegasKeyframeSuite` remains deliberately unavailable rather than being replaced by unsafe placeholder functions. Existing G'MIC-specific full-frame RGBA profile remains intact. Any further missing mandatory suite should be implemented against its published ABI and tested with the actual plugin, not fabricated. Revision `CC-OFX-HOST-PROPERTIES-R12.2`.
+**Decision:** Match mandatory OFX host property schemas observed in the archived reference release OpenFX Support implementation, but do not advertise unimplemented animation, custom interactivity or pixel depths. `kOfxStatErrMissingHostFeature` and a last missing suite reference do not establish that the suite is required; the upstream optional `OfxVegasKeyframeSuite` remains deliberately unavailable rather than being replaced by unsafe placeholder functions. Existing G'MIC-specific full-frame RGBA profile remains intact. Any further missing mandatory suite should be implemented against its published ABI and tested with the actual plugin, not fabricated. Revision `CC-OFX-HOST-PROPERTIES-R12.2`.
 
 ## 2026-11-23 — OpenFX Arena host descriptor and messaging compatibility
 
@@ -175,3 +175,11 @@ Viewer caches the failure of an output dependency key for a given frame until gr
 ## 2026-11-26 — Independent craft-nurbs Git dependency (R12.46)
 
 **Decision:** Supersedes the sibling VectorCraft path dependency in R12.45. Resolve `craft-nurbs` from `https://github.com/iqch/craft-nurbs` through Cargo. The core continues to inherit the workspace dependency. No explicit branch or revision is selected; Cargo resolves the default branch and records the actual commit in Cargo.lock. The repository manifest and lockfile resolution could not be verified in this environment. Geometry adoption remains deferred.
+
+## 2026-12-01 — Environment path contract, superseding R12.32 aliases
+
+The canonical environment variables are `COMPOSECRAFT_HOME`, `COMPOSECRAFT_ASSETS`, and `COMPOSECRAFT_SCRIPTS_DIR`. Earlier references in this decision log to `CC_HOME` / `CC_ASSETS` describe superseded behavior: those aliases are no longer read. For asset-root lookup, `<COMPOSECRAFT_HOME>/assets` is primary and the `;`-separated `COMPOSECRAFT_ASSETS` list follows in order. For Python startup, all distinct `userSetup.py` files in the `;`-separated script roots and fallbacks execute once in discovery order, while all existing roots remain importable.
+
+
+### Python menu and Qt window API parity (R12.69, candidate)
+Expose the same public menu methods and PySide window helper names as AniCraft under the `composecraft` module. Keep Python callbacks inside the host GUI thread, separate Python callback references from egui menu rendering via data snapshots, and keep Win32 native Qt event pumping opt-in to avoid reentrant window dispatch. Use `COMPOSECRAFT_ASSETS`/`COMPOSECRAFT_HOME` without legacy `CC_*` aliases. Windows validation required before marking accepted.

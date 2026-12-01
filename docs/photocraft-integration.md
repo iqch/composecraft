@@ -10,12 +10,12 @@ PhotoCraft will expose a **Compositor Graph** FX on a layer. The FX will evaluat
 
 ## Proposed interface
 
-- Graph asset: versioned serialized graph stored as a PhotoCraft FX parameter/resource or referenced Natron project fragment.
+- Graph asset: versioned serialized graph stored as a PhotoCraft FX parameter/resource or referenced ComposeCraft project fragment.
 - FX input binding: mapping of a designated graph `ImageInput` node ID to the PhotoCraft layer input frame.
 - FX output binding: chosen `Output` node, with explicit behavior on missing nodes and invalid graph versions.
 - Render context: frame/time, output dimensions, color space, bounds and quality mode; currently the evaluator only accepts width/height.
 - Output: transparent/opaque `Frame` converted back into PhotoCraft's native composition representation.
-- UI: compact graph FX control in PhotoCraft and full graph editor in Natron, without separate evaluations or duplicate operation code.
+- UI: compact graph FX control in PhotoCraft and full graph editor in reference editor, without separate evaluations or duplicate operation code.
 
 ## Quality and safety requirements
 
@@ -23,9 +23,9 @@ Preserve alpha semantics and HDR where practical; do not round-trip every pixel 
 
 ## Repository strategy
 
-Keep `compositor-core` in Natron's Cargo workspace until the external FX integration is ready to test. Then extract it, preserving crate name and public API, into one independent repository, with Natron and PhotoCraft using an identical pinned Git revision. Local path references are acceptable for iterative development before publishing. Do not link PhotoCraft to `composecraft` or `composecraft-automation` just to run image operations.
+Keep `compositor-core` in the reference implementation's Cargo workspace until the external FX integration is ready to test. Then extract it, preserving crate name and public API, into one independent repository, with ComposeCraft and PhotoCraft using an identical pinned Git revision. Local path references are acceptable for iterative development before publishing. Do not link PhotoCraft to `composecraft` or `composecraft-automation` just to run image operations.
 
-When PhotoCraft is modified, its changes are delivered as a separate root-relative `photocraft-YYYYMMDD_HHMM.zip`, never mixed into a Natron archive. Prior to editing PhotoCraft, inspect the current operator-provided version, not only old snapshots.
+When PhotoCraft is modified, its changes are delivered as a separate root-relative `photocraft-YYYYMMDD_HHMM.zip`, never mixed into a reference editor archive. Prior to editing PhotoCraft, inspect the current operator-provided version, not only old snapshots.
 
 ## 2026-11-21: progressive renderer contract
 

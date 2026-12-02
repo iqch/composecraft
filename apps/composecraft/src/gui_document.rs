@@ -107,6 +107,7 @@ pub struct GuiDocument {
     pub workspace_collapsed: bool,
     pub tool_dock_height: f32,
     pub console_visible: bool,
+    pub editor_tab: u8,
     pub render_queue_visible: bool,
     pub active_tool_tab: u8,
     pub pinned_inspectors: Vec<NodeId>,
@@ -132,6 +133,7 @@ impl Default for GuiDocument {
             workspace_collapsed: false,
             tool_dock_height: 245.0,
             console_visible: false,
+            editor_tab: 0,
             render_queue_visible: false,
             active_tool_tab: 0,
             pinned_inspectors: Vec::new(),
@@ -194,6 +196,15 @@ mod tests {
         let decoded: GuiDocument = serde_json::from_str(r#"{"positions":{},"ports":{}}"#).unwrap();
         assert_eq!(decoded.active_tool_tab, 0);
         assert!(!decoded.console_visible && !decoded.render_queue_visible);
+    }
+
+    #[test]
+    fn editor_tab_keeps_python_console_at_graph_level() {
+        let doc = GuiDocument { editor_tab: 2, console_visible: true, ..GuiDocument::default() };
+        let loaded: GuiDocument = serde_json::from_value(serde_json::to_value(doc).unwrap()).unwrap();
+        assert_eq!(loaded.editor_tab, 2);
+        assert!(loaded.console_visible);
+        assert_eq!(serde_json::from_str::<GuiDocument>("{}").unwrap().editor_tab, 0);
     }
 
     #[test]

@@ -23,6 +23,9 @@ mod graph_layout;
 use ofx_layout::{FieldGroup, ParameterPage};
 #[path = "console_ansi.rs"]
 mod console_ansi;
+#[path = "python_editor.rs"]
+mod python_editor;
+use python_editor::PythonEditor;
 #[path = "timeline_channel.rs"]
 mod timeline_channel;
 use timeline_channel::{FrameChanged, FrameSubscription, TimelineChannel};
@@ -57,12 +60,6 @@ const CREATE_NODE_TYPES: &[(&str, &str, &str)] = &[
     ("AnimCurve", "anim_curve", "Clr"), ("Invert", "invert", "Clr"), ("Pan", "pan", "Clr"),
     ("Container", "container", "Oth"), ("Viewer", "viewer", "Oth"), ("Output", "output", "Oth"),
 ];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ToolDockTab {
-    Console,
-    RenderQueue,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PendingAction {
@@ -357,10 +354,6 @@ struct ComposeCraftApp {
     workspace_collapsed: bool,
     timeline_visible: bool,
     last_playback_step: Instant,
-    console_history: Vec<String>,
-    console_history_index: Option<usize>,
-    console_history_draft: String,
-    console_continuation: bool,
     selected: Option<NodeId>,
     selected_nodes: HashSet<NodeId>,
     marquee_start: Option<Pos2>,
@@ -379,12 +372,12 @@ struct ComposeCraftApp {
     play_direction: i32,
     status: String,
     show_console: bool,
+    console_active: bool,
     console_floating: bool,
     render_queue_floating: bool,
-    tool_dock_tab: ToolDockTab,
+    python_editor: PythonEditor,
     tool_dock_height: f32,
     tool_dock_drag: Option<SplitDrag>,
-    console_input: String,
     console_log: String,
     preview: Option<egui::TextureHandle>,
     viewer_failure_gate: ViewerFailureGate,
@@ -538,10 +531,6 @@ impl ComposeCraftApp {
             workspace_collapsed: false,
             timeline_visible: false,
             last_playback_step: Instant::now(),
-            console_history: Vec::new(),
-            console_history_index: None,
-            console_history_draft: String::new(),
-            console_continuation: false,
             selected: None,
             selected_nodes: HashSet::new(),
             marquee_start: None,
@@ -560,13 +549,13 @@ impl ComposeCraftApp {
             play_direction: 1,
             status: String::new(),
             show_console: false,
+            console_active: false,
             console_floating: false,
             render_queue_floating: false,
-            tool_dock_tab: ToolDockTab::Console,
+            python_editor: PythonEditor::new(),
             tool_dock_height: 245.0,
             tool_dock_drag: None,
-            console_input: String::new(),
-            console_log: "ComposeCraft Python 3.14 REPL\nReady. Enter executes; Shift+Enter adds a line; Ctrl+Up/Down recalls history.\n".into(),
+            console_log: "ComposeCraft Python 3.14 · Script Console\nReady. Ctrl+Enter executes selection or entire script.\n".into(),
             preview: None,
             viewer_failure_gate: ViewerFailureGate::default(),
             viewer_server: RenderServer::new("composecraft-viewer"),
@@ -1421,8 +1410,9 @@ impl ComposeCraftApp {
             workspace_collapsed: self.workspace_collapsed,
             tool_dock_height: self.tool_dock_height,
             console_visible: self.show_console,
+            editor_tab: if self.console_active { 2 } else if self.curve_tab { 1 } else { 0 },
             render_queue_visible: self.show_render_queue,
-            active_tool_tab: if matches!(self.tool_dock_tab, ToolDockTab::Console) { 0 } else { 1 },
+            active_tool_tab: 1,
             pinned_inspectors: {
                 let mut ids: Vec<_> = self.pinned_inspectors.iter().copied().collect();
                 ids.sort_unstable();
@@ -1472,8 +1462,9 @@ impl ComposeCraftApp {
                 self.inspector_scroll_target = None;
                 self.tool_dock_height = doc.tool_dock_height;
                 self.show_console = doc.console_visible;
+                self.console_active = doc.console_visible && (doc.editor_tab == 2 || (doc.editor_tab == 0 && doc.active_tool_tab == 0));
+                self.curve_tab = doc.editor_tab == 1;
                 self.show_render_queue = doc.render_queue_visible;
-                self.tool_dock_tab = if doc.active_tool_tab == 0 { ToolDockTab::Console } else { ToolDockTab::RenderQueue };
                 self.console_floating = false;
                 self.render_queue_floating = false;
             }
@@ -2541,7 +2532,7 @@ impl ComposeCraftApp {
                     let index = (1..).find(|i| !splines.iter().any(|s| s.name == format!("value{i}"))).unwrap_or(1);
                     spline.name = format!("value{index}"); splines.push(spline); changed = true;
                 }
-                if ui.button("Curve Editor").clicked() { self.curve_tab = true; }
+                if ui.button("Curve Editor").clicked() { self.curve_tab = true; self.console_active = false; }
             }
             NodeOp::Solid { rgba } => {
                 ui.horizontal(|ui| {
@@ -3506,7 +3497,7 @@ impl ComposeCraftApp {
         let content_width = (viewport.width() - 12.0).clamp(1.0, 166.0);
         let list_height = (viewport.height() - 41.0).clamp(1.0, 207.0);
         let ctx = ui.ctx().clone();
-        egui::Area::new(egui::Id::new(("viewer-polycurve-picker", id)))
+        egui::Area::new(egui::Id::unique(("viewer-polycurve-picker", id)))
             .order(egui::Order::Foreground)
             .fixed_pos(position)
             .movable(false)
@@ -4338,120 +4329,30 @@ impl ComposeCraftApp {
     }
 
     fn console(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new("Python 3.14  •  Interactive Console").small().weak());
-            if ui.small_button("Clear output").on_hover_text("Keep variables and command history (Ctrl+L)").clicked() { self.console_log.clear(); }
-            if ui.small_button("Copy transcript").clicked() { ui.ctx().copy_text(console_ansi::plain_text(&self.console_log)); }
-            ui.label(egui::RichText::new("Enter: run  •  Shift+Enter: newline  •  ↑/↓: history  •  Esc: cancel").small().weak());
-        });
-        ui.separator();
-        let free_height = ui.available_height().max(130.0);
-        let transcript_height = (free_height * 0.37).clamp(55.0, (free_height - 85.0).max(55.0));
-        let mut input = self.console_input.clone();
-        egui::ScrollArea::vertical().id_salt("composecraft-python-repl-scroll").auto_shrink([false, false]).max_height(transcript_height).stick_to_bottom(true).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            for job in console_ansi::layout_lines(&self.console_log) {
-                ui.add(egui::Label::new(job).selectable(true));
-            }
-        });
-        let prompt = if self.console_continuation { "... " } else { ">>> " };
-        let editor_height = (ui.available_height() - 5.0).max(70.0);
-        let response = ui.horizontal_top(|ui| {
-            // Calculate width after placing the prompt; otherwise the controls
-            // overflow a narrow dock and egui wraps >>> above the editor.
-            ui.vertical(|ui| {
-                ui.add_space(11.0);
-                ui.label(egui::RichText::new(prompt).monospace().color(Color32::from_rgb(118, 170, 255)));
-            });
-            let editor_width = ui.available_width().max(80.0);
-            ui.add_sized([editor_width, editor_height], egui::TextEdit::multiline(&mut input)
-                .id_salt("composecraft-python-repl-input")
-                .font(egui::TextStyle::Monospace)
-                .desired_rows(8)
-                .desired_width(editor_width)
-                .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
-                .lock_focus(true)
-                .hint_text("Python code — Enter executes, Shift+Enter adds a line"))
-        }).inner;
-        let has_focus = response.has_focus();
-        let active = has_focus || response.lost_focus();
-        let (submit, up, down, cancel, clear) = ui.input(|state| (
-            active && state.key_pressed(egui::Key::Enter) && !state.modifiers.shift,
-            has_focus && state.key_pressed(egui::Key::ArrowUp) && !input.contains('\n'),
-            has_focus && state.key_pressed(egui::Key::ArrowDown) && !input.contains('\n'),
-            active && state.key_pressed(egui::Key::Escape),
-            has_focus && state.modifiers.command && state.key_pressed(egui::Key::L),
-        ));
-        let navigate = if up { -1 } else if down { 1 } else { 0 };
-        if submit || cancel { ui.memory_mut(|memory| memory.request_focus(response.id)); }
-        if response.changed() { self.console_history_index = None; }
-        if clear { self.console_log.clear(); }
-        if cancel && (self.console_continuation || !input.is_empty()) {
-            #[cfg(feature = "python")]
-            if let Some(host) = self.python.as_ref() { let _ = host.reset_console(); }
-            self.console_continuation = false;
-            self.console_log.push_str("KeyboardInterrupt\n");
-            self.console_history_index = None;
-            self.console_history_draft.clear();
-            input.clear();
-        } else if navigate != 0 {
-            self.console_input = input;
-            self.console_history_step(navigate);
-            input = self.console_input.clone();
-        } else if submit {
-            let source = input.clone();
-            input.clear();
-            if !source.trim().is_empty() || self.console_continuation {
-                self.console_history.push(source.clone());
-                self.console_history_index = None;
-                self.console_history_draft.clear();
-                self.console_submit(&source);
-                if self.console_continuation {
-                    let tail = source.lines().last().unwrap_or(&source);
-                    let count = tail.chars().take_while(|letter| *letter == ' ' || *letter == '\t').count().min(64);
-                    input = tail.chars().take(count).collect();
-                    if tail.trim_end().ends_with(':') { input.push('\t'); }
-                }
-            }
-        }
-        self.console_input = input;
-    }
-
-    fn console_submit(&mut self, source: &str) {
-        for line in source.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
+        let source = self.python_editor.show(ui, &mut self.console_log);
+        if let Some(source) = source {
+            if source.trim().is_empty() { return; }
+            self.console_log.push_str("\n>>> ");
+            self.console_log.push_str(&source);
+            self.console_log.push('\n');
             #[cfg(feature = "python")]
             if let Some(host) = self.python.as_ref() {
-                match host.push(line) {
-                    Ok((output, more)) => {
-                        self.console_log.push_str(&output);
-                        self.console_continuation = more;
-                    }
-                    Err(error) => {
-                        self.console_log.push_str(&format!("{error}\n"));
-                        self.console_continuation = false;
-                    }
+                match host.eval(&source) {
+                    Ok(output) => self.console_log.push_str(&output),
+                    Err(error) => self.console_log.push_str(&format!("{error}\n")),
                 }
             } else {
                 self.console_log.push_str("Python unavailable; check COMPOSECRAFT_PYTHON_HOME\n");
-                self.console_continuation = false;
             }
             #[cfg(not(feature = "python"))]
             self.console_log.push_str("Python feature disabled at build time\n");
+            if self.console_log.len() > 1024 * 1024 {
+                let mut at = self.console_log.len() - 512 * 1024;
+                while !self.console_log.is_char_boundary(at) { at += 1; }
+                self.console_log.drain(..at);
+            }
+            ui.ctx().request_repaint();
         }
-    }
-
-    fn console_history_step(&mut self, direction: i32) {
-        if self.console_history.is_empty() { return; }
-        if direction < 0 && self.console_history_index.is_none() { self.console_history_draft = self.console_input.clone(); }
-        if direction > 0 && self.console_history_index == Some(self.console_history.len() - 1) {
-            self.console_history_index = None;
-            self.console_input = std::mem::take(&mut self.console_history_draft);
-            return;
-        }
-        let current = self.console_history_index.unwrap_or(self.console_history.len());
-        let next = if direction < 0 { current.saturating_sub(1) } else { (current + 1).min(self.console_history.len() - 1) };
-        self.console_history_index = Some(next);
-        self.console_input = self.console_history[next].clone();
     }
 
     fn node_kind(op: &NodeOp) -> &'static str {
@@ -4736,10 +4637,10 @@ impl ComposeCraftApp {
         self.viewer_height = 340.0;
         self.tool_dock_height = 245.0;
         self.show_console = false;
+        self.console_active = false;
         self.show_render_queue = false;
         self.console_floating = false;
         self.render_queue_floating = false;
-        self.tool_dock_tab = ToolDockTab::Console;
         self.viewer_collapsed = false;
         self.graph_collapsed = false;
         self.inspector_collapsed = false;
@@ -4945,40 +4846,30 @@ impl ComposeCraftApp {
 
     fn open_console_dock(&mut self) {
         self.show_console = true;
+        self.console_active = true;
         self.console_floating = false;
-        self.tool_dock_tab = ToolDockTab::Console;
+        self.curve_tab = false;
+        self.graph_collapsed = false;
     }
 
     fn open_render_queue_dock(&mut self) {
         self.show_render_queue = true;
         self.render_queue_floating = false;
-        self.tool_dock_tab = ToolDockTab::RenderQueue;
     }
 
     fn has_docked_tools(&self) -> bool {
-        (self.show_console && !self.console_floating) || (self.show_render_queue && !self.render_queue_floating)
+        self.show_render_queue && !self.render_queue_floating
     }
 
     fn tool_dock(&mut self, ui: &mut egui::Ui) {
-        let console_docked = self.show_console && !self.console_floating;
-        let queue_docked = self.show_render_queue && !self.render_queue_floating;
-        if !console_docked && !queue_docked { return; }
-        if !console_docked { self.tool_dock_tab = ToolDockTab::RenderQueue; }
-        if !queue_docked { self.tool_dock_tab = ToolDockTab::Console; }
+        if !self.has_docked_tools() { return; }
         ui.horizontal(|ui| {
-            if console_docked && ui.selectable_label(matches!(self.tool_dock_tab, ToolDockTab::Console), "Python Console").clicked() { self.tool_dock_tab = ToolDockTab::Console; }
-            if queue_docked && ui.selectable_label(matches!(self.tool_dock_tab, ToolDockTab::RenderQueue), "Render Queue").clicked() { self.tool_dock_tab = ToolDockTab::RenderQueue; }
-            let selected_console = matches!(self.tool_dock_tab, ToolDockTab::Console);
-            if ui.small_button("Float").on_hover_text("Open selected tab in a separate window").clicked() {
-                if selected_console { self.console_floating = true; } else { self.render_queue_floating = true; }
-            }
-            if ui.small_button("×").on_hover_text("Close selected panel").clicked() {
-                if selected_console { self.show_console = false; } else { self.show_render_queue = false; }
-            }
+            ui.label("Render Queue");
+            if ui.small_button("Float").on_hover_text("Open Render Queue in a separate window").clicked() { self.render_queue_floating = true; }
+            if ui.small_button("×").on_hover_text("Close Render Queue").clicked() { self.show_render_queue = false; }
         });
         ui.separator();
-        if matches!(self.tool_dock_tab, ToolDockTab::Console) && self.show_console && !self.console_floating { self.console(ui); }
-        if matches!(self.tool_dock_tab, ToolDockTab::RenderQueue) && self.show_render_queue && !self.render_queue_floating { self.render_queue(ui); }
+        if self.show_render_queue && !self.render_queue_floating { self.render_queue(ui); }
     }
 
     fn render_queue_window(&mut self, ctx: &egui::Context) {
@@ -5296,7 +5187,7 @@ impl ComposeCraftApp {
                 } else { ui.add_enabled(false, egui::Button::new("OpenFX (scan plugins first)")); }
                 if ui.button("OpenFX Browser...").clicked() { self.show_ofx = true; ui.close(); }
             });
-            if response.double_clicked() && matches!(node.op, NodeOp::AnimCurve { .. }) { self.curve_tab = true; self.select_only(node.id); }
+            if response.double_clicked() && matches!(node.op, NodeOp::AnimCurve { .. }) { self.curve_tab = true; self.console_active = false; self.select_only(node.id); }
             else if response.double_clicked() && matches!(node.op, NodeOp::Container { .. }) { self.enter_container(node.id); }
             else if response.clicked() { self.select_node_with_modifiers(node.id, ui.ctx().input(|input| input.modifiers)); }
             if response.drag_started() {
@@ -5619,21 +5510,33 @@ impl ComposeCraftApp {
 impl ComposeCraftApp {
     fn node_graph_panel(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
         ui.horizontal(|ui| {
-            if ui.selectable_label(!self.curve_tab, "Node Graph").clicked() { self.curve_tab = false; }
-            if ui.selectable_label(self.curve_tab, "Curve Editor").clicked() { self.curve_tab = true; }
+            if ui.selectable_label(!self.curve_tab && !self.console_active, "Node Graph").clicked() { self.curve_tab = false; self.console_active = false; }
+            if ui.selectable_label(self.curve_tab && !self.console_active, "Curve Editor").clicked() { self.curve_tab = true; self.console_active = false; }
             ui.add_enabled(false, egui::Button::new("Dope Sheet"));
-            ui.separator();
-            if ui.small_button("Context").clicked() { self.context_editor_open = !self.context_editor_open; }
-            if self.curve_tab {
+            if ui.selectable_label(self.console_active && self.show_console, "Python Console").clicked() { self.open_console_dock(); }
+            if self.console_active && self.show_console {
+                if ui.small_button("Float").clicked() { self.console_floating = true; self.console_active = false; }
+                if ui.small_button("×").clicked() { self.show_console = false; self.console_active = false; }
+            }
+            if !(self.console_active && self.show_console) {
+                ui.separator();
+                if ui.small_button("Context").clicked() { self.context_editor_open = !self.context_editor_open; }
+            }
+            if self.curve_tab && !self.console_active {
                 ui.toggle_value(&mut self.auto_key, "Auto Key").on_hover_text("Record bound parameter edits to source curves immediately; otherwise use Ctrl+K to commit temporary tweaks");
                 let has_pending = self.controller.lock().expect("controller lock").has_pending_tweaks();
                 if ui.add_enabled(has_pending, egui::Button::new("Key (Ctrl+K)")).clicked() { self.command("tweak.commit", Value::Null); }
             }
-            if !self.curve_tab && ui.small_button("All (Home)").clicked() { self.frame_all_nodes(); }
-            if !self.curve_tab && ui.small_button("Selected (F)").clicked() { self.frame_nodes(); }
-            if !self.curve_tab { ui.add(egui::Slider::new(&mut self.graph_zoom, 0.15..=4.0).logarithmic(true).text("Zoom")); }
+            if !self.curve_tab && !self.console_active && ui.small_button("All (Home)").clicked() { self.frame_all_nodes(); }
+            if !self.curve_tab && !self.console_active && ui.small_button("Selected (F)").clicked() { self.frame_nodes(); }
+            if !self.curve_tab && !self.console_active { ui.add(egui::Slider::new(&mut self.graph_zoom, 0.15..=4.0).logarithmic(true).text("Zoom")); }
         });
-        if self.context_editor_open { self.context_editor(ui.ctx()); }
+        if self.context_editor_open && !self.console_active { self.context_editor(ui.ctx()); }
+        if self.console_active && self.show_console && !self.console_floating {
+            self.graph_canvas = None;
+            ui.allocate_ui_with_layout(Vec2::new(width, (height - 35.0).max(80.0)), egui::Layout::top_down(egui::Align::Min), |ui| self.console(ui));
+            return;
+        }
         if self.curve_tab {
             self.graph_canvas = None;
             let graph = self.snapshot();
@@ -5907,7 +5810,8 @@ impl eframe::App for ComposeCraftApp {
                 Err(error) => self.console_log.push_str(&format!("Python UI events: {error}\n")),
             }
         }
-        let shortcuts = !ctx.egui_wants_keyboard_input();
+        self.python_editor.save(false);
+        let shortcuts = !ctx.egui_wants_keyboard_input() && !self.console_active;
         if shortcuts {
             let shift = ctx.input(|input| input.modifiers.shift);
             let ctrl = ctx.input(|input| input.modifiers.ctrl);
@@ -6066,7 +5970,7 @@ impl eframe::App for ComposeCraftApp {
         });
         if self.show_console && self.console_floating {
             let mut open = self.show_console;
-            egui::Window::new("Python Console").open(&mut open).resizable(true).default_size([790.0, 500.0]).show(&ctx, |ui| self.console(ui));
+            egui::Window::new("Python Console").open(&mut open).resizable(true).default_size([1100.0, 600.0]).show(&ctx, |ui| self.console(ui));
             self.show_console = open;
             if !open { self.console_floating = false; }
         }
@@ -6116,6 +6020,7 @@ impl Drop for ComposeCraftApp {
     fn drop(&mut self) {
         self.cancel_viewer_render();
         self.cancel_thumbnail_render();
+        self.python_editor.save(true);
         #[cfg(feature = "python")]
         if let Some(host) = self.python.as_ref() { let _ = host.shutdown_qt(); }
         if self.show_viewer_background_picker { self.save_preference("viewer_background_rgb", json!(self.viewer_background_rgb)); }

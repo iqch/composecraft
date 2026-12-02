@@ -9,7 +9,9 @@ pub mod application_settings;
 use composecraft_runtime::io_pipeline;
 
 use image::ImageFormat;
-use composition_core::{BoundaryMode, Frame, Graph, NodeId, NodeOp, PreparedGraph};
+use composition_core::{Frame, Graph, NodeId, NodeOp, PreparedGraph};
+#[cfg(test)]
+use composition_core::BoundaryMode;
 use composition_core::{OutputPort, ReferenceOrigin};
 
 use serde::{Serialize, Deserialize};

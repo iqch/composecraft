@@ -2,6 +2,7 @@
 
 use composition_core::{Frame, NodeId, Pixel};
 use composition_engine::{ImageRegion, RegionSource, RenderEvent, RenderStripe};
+use craft_nurbs::CurveFile;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -11,6 +12,8 @@ use std::time::{Duration, Instant};
 const MAX_HEADER: u64 = 128 * 1024;
 const MAX_STRIP: usize = 16 * 16_384 * 16;
 const MAX_BUFFER: usize = 256 * 1024 * 1024;
+const MAX_CURVES_WIRE: usize = 8 * 1024 * 1024;
+const MAX_CURVE_BUNDLES: usize = 1024;
 
 #[derive(Clone, Debug)]
 pub struct Configuration {
@@ -38,6 +41,8 @@ impl Configuration {
 pub enum Event {
     Initialized { graph: Value, title: String },
     ReaderStripe { revision: u64, width: u32, height: u32, y: u32, rows: u32, pixels: Vec<Pixel> },
+    /// Authored CN.007 curves accompany raster stripes, keyed by the same source revision.
+    ReaderCurves { revision: u64, frame: i32, curves: Arc<Vec<CurveFile>> },
     RaiseWindow,
     Closed,
     Failed(String),
@@ -95,6 +100,21 @@ fn number(value: &Value, field: &str) -> Result<u32, String> {
     value.get(field).and_then(Value::as_u64).and_then(|number| u32::try_from(number).ok()).ok_or_else(|| format!("Missing or invalid Composition field: {field}"))
 }
 
+/// Read exactly one bounded native payload following its compact JSON header.
+fn read_native_curves(header: &Value, input: &mut dyn Read) -> Result<Event, String> {
+    let bytes = number(header, "bytes")? as usize;
+    let frame = header.get("frame").and_then(Value::as_i64).and_then(|v| i32::try_from(v).ok()).ok_or("reader.curves requires a signed frame")?;
+    if bytes > MAX_CURVES_WIRE || header.get("format").and_then(Value::as_str) != Some("craft-nurbs-curve-json-v1") {
+        return Err("invalid native curve frame, format or payload size".into());
+    }
+    let mut payload = vec![0u8; bytes];
+    input.read_exact(&mut payload).map_err(|error| error.to_string())?;
+    let data: Vec<CurveFile> = serde_json::from_slice(&payload).map_err(|error| format!("reader.curves JSON: {error}"))?;
+    if data.len() > MAX_CURVE_BUNDLES { return Err("native curve bundle count exceeds limit".into()); }
+    for file in &data { file.validate().map_err(|error| format!("reader.curves: {error}"))?; }
+    Ok(Event::ReaderCurves { revision: header["revision"].as_u64().unwrap_or(0), frame, curves: Arc::new(data) })
+}
+
 fn receive(mut reader: Box<dyn Read + Send>, send: mpsc::Sender<Event>) {
     let mut input = BufReader::new(&mut reader);
     loop {
@@ -128,6 +148,7 @@ fn receive(mut reader: Box<dyn Read + Send>, send: mpsc::Sender<Event>) {
                     }
                 } else { Err("Composition Reader stripe header is incomplete".into()) }
             }
+            Some("reader.curves") => read_native_curves(&header, &mut input),
             Some("error") => Ok(Event::Failed(header["message"].as_str().unwrap_or("PhotoCraft reported an error").into())),
             _ => continue,
         };
@@ -191,6 +212,8 @@ struct SourceState {
     reader_id: NodeId,
     stripes: HashMap<u32, Arc<Frame>>,
     total_bytes: usize,
+    native_frame: Option<i32>,
+    native_curves: Option<Arc<Vec<CurveFile>>>,
 }
 
 pub struct StreamingSource {
@@ -200,7 +223,7 @@ pub struct StreamingSource {
 
 impl StreamingSource {
     pub fn new(reader_id: NodeId) -> Self {
-        Self { state: Mutex::new(SourceState { revision: 0, width: 0, height: 0, reader_id, stripes: HashMap::new(), total_bytes: 0 }), wake: Condvar::new() }
+        Self { state: Mutex::new(SourceState { revision: 0, width: 0, height: 0, reader_id, stripes: HashMap::new(), total_bytes: 0, native_frame: None, native_curves: None }), wake: Condvar::new() }
     }
 
     pub fn reset(&self, revision: u64, reader_id: NodeId) {
@@ -211,8 +234,21 @@ impl StreamingSource {
             state.height = 0;
             state.stripes.clear();
             state.total_bytes = 0;
+            state.native_frame = None;
+            state.native_curves = None;
             self.wake.notify_all();
         }
+    }
+
+    pub fn push_native_curves(&self, revision: u64, frame: i32, curves: Arc<Vec<CurveFile>>) -> Result<bool, String> {
+        if curves.len() > MAX_CURVE_BUNDLES { return Err("too many native curves".into()); }
+        for file in curves.iter() { file.validate().map_err(|error| error.to_string())?; }
+        let mut state = self.state.lock().map_err(|error| error.to_string())?;
+        if revision != state.revision { return Ok(false); }
+        state.native_frame = Some(frame);
+        state.native_curves = Some(curves);
+        self.wake.notify_all();
+        Ok(true)
     }
 
     pub fn push(&self, revision: u64, width: u32, height: u32, y: u32, rows: u32, pixels: Vec<Pixel>) -> Result<bool, String> {
@@ -231,6 +267,12 @@ impl StreamingSource {
 }
 
 impl RegionSource for StreamingSource {
+    fn read_native_curves(&self, node: NodeId, frame: i32) -> Result<Option<Arc<Vec<CurveFile>>>, String> {
+        let state = self.state.lock().map_err(|error| error.to_string())?;
+        if node != state.reader_id || state.native_frame != Some(frame) { return Ok(None); }
+        Ok(state.native_curves.as_ref().map(Arc::clone))
+    }
+
     fn read_region(&self, node: NodeId, region: ImageRegion, canvas: (u32, u32)) -> Result<Option<Arc<Frame>>, String> {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
         if node != state.reader_id { return Ok(None); }
@@ -263,6 +305,23 @@ pub fn result_type(event: &RenderEvent) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reader_curves_payload_accepts_empty_source_for_a_frame() {
+        use super::*;
+        let header = json!({"type":"reader.curves","revision":13,"frame":1,"format":"craft-nurbs-curve-json-v1","bytes":2});
+        let mut input: &[u8] = b"[]";
+        let result = read_native_curves(&header, &mut input).unwrap();
+        assert!(matches!(result, Event::ReaderCurves { revision: 13, frame: 1, curves } if curves.is_empty()));
+    }
+
+    #[test]
+    fn reader_curves_payload_rejects_unbounded_data() {
+        use super::*;
+        let header = json!({"type":"reader.curves","revision":13,"frame":1,"format":"craft-nurbs-curve-json-v1","bytes":MAX_CURVES_WIRE + 1});
+        let mut input: &[u8] = b"[]";
+        assert!(read_native_curves(&header, &mut input).is_err());
+    }
+
     use super::*;
 
     #[test]

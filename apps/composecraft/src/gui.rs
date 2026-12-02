@@ -49,7 +49,7 @@ mod python_menu;
 // This is the only menu/palette catalog of built-in nodes that can be created.
 // Plugin discovery is independent, because unavailable OFX plugins are not creatable.
 const CREATE_NODE_TYPES: &[(&str, &str, &str)] = &[
-    ("Read", "read", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Crop", "crop", "Img"),
+    ("Read", "read", "Img"), ("ExternalSource", "external_source", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Crop", "crop", "Img"),
     ("Background", "background", "Draw"), ("Checkerboard", "checkerboard", "Draw"), ("Shape", "shape", "Draw"),
     ("Ramp", "ramp", "Draw"), ("PolyCurve", "poly_curve", "Draw"), ("Region", "curve_region", "Draw"),
     ("SDF Meta", "sdf_meta", "Draw"), ("Merge", "merge", "Mrg"),
@@ -1670,7 +1670,7 @@ impl ComposeCraftApp {
 
     fn class_color(op: &NodeOp) -> Color32 {
         match op {
-            NodeOp::Read { .. } | NodeOp::Write { .. } => Color32::from_rgb(99, 93, 71),
+            NodeOp::Read { .. } | NodeOp::ExternalSource | NodeOp::Write { .. } => Color32::from_rgb(99, 93, 71),
             NodeOp::Merge { .. } | NodeOp::Over => Color32::from_rgb(69, 106, 68),
             NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Pan { .. } | NodeOp::Crop { .. } => Color32::from_rgb(147, 98, 43),
             NodeOp::Background { .. } | NodeOp::Checkerboard { .. } | NodeOp::Solid { .. } | NodeOp::Fit { .. } | NodeOp::Shape { .. } | NodeOp::Ramp { .. } | NodeOp::PolyCurve { .. } | NodeOp::CurveRegion { .. } | NodeOp::SdfMeta { .. } => Color32::from_rgb(74, 80, 85),
@@ -1827,10 +1827,19 @@ impl ComposeCraftApp {
     }
 
     fn remote_preview_graph(graph: &Graph, source: &Path) -> Result<Graph, String> {
-        let input = graph.nodes().iter().find(|node| node.name == composecraft_runtime::INPUT_NAME && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput)).ok_or("AC_LAYER is missing")?.id;
+        let input = graph.nodes().iter().find(|node| node.name == composecraft_runtime::INPUT_NAME && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput | NodeOp::ExternalSource)).ok_or("AC_LAYER is missing")?.id;
         let mut preview = graph.clone();
         let op = NodeOp::Read { filename: source.to_string_lossy().into_owned(), first_frame: -99999, last_frame: 99999, before: composition_core::BoundaryMode::Hold, after: composition_core::BoundaryMode::Hold };
         preview.set_op(input, op).map_err(|error| error.to_string())?;
+        // The external source has three outputs; file-based preview contains only raster.
+        // Reconnect combined/raster consumers to Read output 0 and disconnect curves-only links.
+        if matches!(graph.node(input).map(|node| &node.op), Some(NodeOp::ExternalSource)) {
+            let connections: Vec<_> = preview.nodes().iter().flat_map(|node| node.inputs.iter().enumerate().filter_map(move |(slot, src)| (*src == Some(input)).then_some((node.id, slot, node.input_outputs[slot])))).collect();
+            for (target, slot, port) in connections {
+                if port == 2 { preview.disconnect(target, slot).map_err(|error| error.to_string())?; }
+                else if port == 1 { preview.connect_output(input, 0, target, slot).map_err(|error| error.to_string())?; }
+            }
+        }
         Ok(preview)
     }
 
@@ -1916,7 +1925,7 @@ impl ComposeCraftApp {
             match session.raster_update() {
                 Ok(Some((width, height, rgba))) => {
                     if let Some(image) = Self::source_thumbnail([width, height], &rgba) {
-                        let inputs: Vec<NodeId> = self.controller.lock().expect("controller lock").graph().nodes().iter().filter(|node| node.name == composecraft_runtime::INPUT_NAME && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput)).map(|node| node.id).collect();
+                        let inputs: Vec<NodeId> = self.controller.lock().expect("controller lock").graph().nodes().iter().filter(|node| node.name == composecraft_runtime::INPUT_NAME && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput | NodeOp::ExternalSource)).map(|node| node.id).collect();
                         for id in inputs {
                             let texture = ctx.load_texture(format!("anicraft-layer-thumbnail-{id}"), image.clone(), egui::TextureOptions::LINEAR);
                             self.thumbnail_textures.insert(id, texture);
@@ -3038,6 +3047,13 @@ impl ComposeCraftApp {
                 if ui.button("Show in Viewer").clicked() { self.viewer_node = Some(node.id); self.dirty = true; }
             }
             NodeOp::ImageInput => { ui.label("External input supplied by an application host."); }
+            NodeOp::ExternalSource => {
+                ui.label("ExternalSource — application host");
+                ui.weak("Output 1: Raster + Curves (combined packet)");
+                ui.weak("Output 2: Raster only");
+                ui.weak("Output 3: Curves only (authored Craft NURBS)");
+                ui.weak("Frame-scoped data. Geometry is not baked into pixels.");
+            }
             NodeOp::Placeholder { inputs, outputs } => {
                 ui.colored_label(Color32::from_rgb(210, 115, 115), "Reference target is missing. Output is opaque black.");
                 ui.label(format!("Inputs: {inputs}; outputs: {outputs}"));
@@ -4445,6 +4461,7 @@ impl ComposeCraftApp {
             NodeOp::Checkerboard { .. } => "Checkerboard",
             NodeOp::Fit { .. } => "Fit",
             NodeOp::ImageInput => "Image Input",
+            NodeOp::ExternalSource => "ExternalSource",
             NodeOp::Read { .. } => "Read",
             NodeOp::Exposure { .. } => "Exposure",
             NodeOp::AnimCurve { .. } => "AnimCurve",
@@ -4584,6 +4601,7 @@ impl ComposeCraftApp {
         let settings = self.controller.lock().expect("controller lock").settings().clone();
         let op = match kind {
             "read" => json!({"kind":"read","filename":"","first_frame":settings.first_frame,"last_frame":settings.last_frame,"before":"hold","after":"hold"}),
+            "external_source" => json!({"kind":"external_source"}),
             "write" => json!({"kind":"write","filename":"render.####.png","first_frame":settings.first_frame,"last_frame":settings.last_frame,"frame_increment":1,"format":composition_core::RasterFormat::rgba32f(Some([1920, 1080])),"force_resolution":true,"roi_rows":16,"delay":0}),
             "background" => json!({"kind":"background","rgba":[0.0,0.0,0.0,1.0],"width":1920,"height":1080}),
             "checkerboard" => json!({"kind":"checkerboard","color_a":[0.85,0.85,0.85,1.0],"color_b":[0.55,0.55,0.55,1.0],"cell_size":64.0,"width":1920,"height":1080}),
@@ -4614,7 +4632,7 @@ impl ComposeCraftApp {
             }
             _ => return None,
         };
-        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "fit" => "Fit", "merge" => "Merge", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Ramp", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
+        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "fit" => "Fit", "merge" => "Merge", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Ramp", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
         Some((label, op))
     }
 

@@ -381,9 +381,9 @@ impl Controller {
             serde_json::from_value::<Graph>(incoming).map_err(|error| format!("invalid Composition graph: {error}"))?
         };
         graph.validate().map_err(|error| error.to_string())?;
-        let reader = match graph.nodes().iter().find(|node| node.name == "PHC_LAYER" && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput)) {
+        let reader = match graph.nodes().iter().find(|node| node.name == "PHC_LAYER" && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput | NodeOp::ExternalSource)) {
             Some(node) => node.id,
-            None => graph.add(NodeOp::Read { filename: "$PHC_LAYER".into(), first_frame: 1, last_frame: 1, before: BoundaryMode::Hold, after: BoundaryMode::Hold }, "PHC_LAYER").map_err(|error| error.to_string())?,
+            None => graph.add(NodeOp::ExternalSource, "PHC_LAYER").map_err(|error| error.to_string())?,
         };
         let writer = match graph.nodes().iter().find(|node| node.name == "PHC_RESULT" && matches!(node.op, NodeOp::Write { .. })) {
             Some(node) => node.id,
@@ -520,7 +520,7 @@ impl Controller {
     }
 
     pub fn attach_effect_boundaries(&mut self) -> Result<(), String> {
-        let reader = self.graph.nodes().iter().find(|node| node.name == "AC_LAYER" && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput)).ok_or("AC_LAYER Reader is missing")?.id;
+        let reader = self.graph.nodes().iter().find(|node| node.name == "AC_LAYER" && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput | NodeOp::ExternalSource)).ok_or("AC_LAYER Reader is missing")?.id;
         let writer = self.graph.nodes().iter().find(|node| node.name == "AC_RESULT" && matches!(node.op, NodeOp::Write { .. } | NodeOp::Output)).ok_or("AC_RESULT Writer is missing")?.id;
         self.composition_nodes = Some((reader, writer));
         Ok(())
@@ -1789,6 +1789,11 @@ mod composition_session_tests {
         let reader = info["reader"].as_u64().unwrap();
         let writer = info["writer"].as_u64().unwrap();
         let viewer = info["viewer"].as_u64().unwrap();
+        assert!(matches!(controller.graph().node(reader).unwrap().op, NodeOp::ExternalSource));
+        assert_eq!(controller.graph().node(reader).unwrap().outputs.len(), 3);
+        assert_eq!(controller.graph().node(reader).unwrap().outputs[0].name, "Raster + Curves");
+        assert_eq!(controller.graph().node(reader).unwrap().outputs[1].name, "Raster");
+        assert_eq!(controller.graph().node(reader).unwrap().outputs[2].name, "Curves");
         assert_eq!(controller.graph().node(writer).unwrap().inputs[0], Some(reader));
         assert_eq!(controller.graph().node(viewer).unwrap().inputs[0], Some(writer));
         assert!(controller.execute("graph.remove", &json!({"id":reader})).is_err());

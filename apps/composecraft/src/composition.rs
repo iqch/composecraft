@@ -102,7 +102,7 @@ impl CompositionRuntime {
             source.reset(self.revision, reader);
         }
         self.connection.send(json!({ "type": "graph.changed", "revision": self.revision, "graph": graph }))?;
-        self.connection.send(json!({ "type": "reader.request", "revision": self.revision, "source": "PHC_LAYER" }))?;
+        self.connection.send(json!({ "type": "reader.request", "revision": self.revision, "source": "PHC_LAYER", "accept": ["raster", "native.curves"] }))?;
         Ok(())
     }
 
@@ -156,6 +156,24 @@ impl CompositionRuntime {
                                 let _ = self.connection.send(json!({"type":"error", "message":format!("ComposeCraft Reader: {error}")}));
                                 result.error = Some(format!("Composition Reader: {error}"));
                             },
+                        }
+                    }
+                }
+                Event::ReaderCurves { revision, frame, curves } => {
+                    if revision != self.revision || self.reader.is_none() { continue; }
+                    if let Some(source) = &self.source {
+                        match source.push_native_curves(revision, frame, curves) {
+                            Ok(true) => {
+                                result.logs.push(format!("Native CurveFile frame accepted: revision={revision}, frame={frame}"));
+                                if let Some((width, height)) = self.dimensions {
+                                    // Cancel old ROI evaluation and start with the new immutable geometry snapshot.
+                                    self.stream = None;
+                                    self.preview = Some(ProgressivePreview::new(width, height));
+                                    if let Err(error) = self.start_render(controller, width, height) { result.error = Some(error); }
+                                }
+                            }
+                            Ok(false) => {},
+                            Err(error) => result.error = Some(format!("Native CurveFile input: {error}")),
                         }
                     }
                 }

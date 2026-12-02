@@ -86,7 +86,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -630,13 +630,14 @@ version = "0.3.0"
 dependencies = [
  "composition-core",
  "composition-engine",
+ "craft-nurbs",
  "serde_json",
 ]
 
 [[package]]
 name = "composecraft-ofx"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "cc",
  "composition-core",
@@ -648,13 +649,14 @@ dependencies = [
 [[package]]
 name = "composecraft-runtime"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composecraft-ofx",
  "composition-core",
  "composition-engine",
  "composition-io-files",
  "composition-node-api",
+ "craft-nurbs",
  "serde",
  "serde_json",
 ]
@@ -662,7 +664,7 @@ dependencies = [
 [[package]]
 name = "composition-core"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "craft-nurbs",
  "serde",
@@ -672,7 +674,7 @@ dependencies = [
 [[package]]
 name = "composition-engine"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -684,7 +686,7 @@ dependencies = [
 [[package]]
 name = "composition-io-files"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composition-core",
  "composition-engine",
@@ -695,16 +697,17 @@ dependencies = [
 [[package]]
 name = "composition-node-api"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composition-core",
+ "craft-nurbs",
  "serde_json",
 ]
 
 [[package]]
 name = "composition-node-basic"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -714,7 +717,7 @@ dependencies = [
 [[package]]
 name = "composition-node-color-correct"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -723,7 +726,7 @@ dependencies = [
 [[package]]
 name = "composition-node-exposure"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -732,7 +735,7 @@ dependencies = [
 [[package]]
 name = "composition-node-grade"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -741,7 +744,7 @@ dependencies = [
 [[package]]
 name = "composition-node-invert"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -750,16 +753,17 @@ dependencies = [
 [[package]]
 name = "composition-node-io"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composition-core",
  "composition-node-api",
+ "craft-nurbs",
 ]
 
 [[package]]
 name = "composition-node-merge"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -768,7 +772,7 @@ dependencies = [
 [[package]]
 name = "composition-node-ofx"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composecraft-ofx",
  "composition-core",
@@ -779,7 +783,7 @@ dependencies = [
 [[package]]
 name = "composition-node-pan"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -788,7 +792,7 @@ dependencies = [
 [[package]]
 name = "composition-node-registry"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#35264ab1353aed49ea43c641217a6d22187a5039"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#238c409ba7bb4a6ed8bb284f1d450eee042389f0"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -1420,7 +1424,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3055,7 +3059,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3671,7 +3675,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3684,7 +3688,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4061,7 +4065,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4885,7 +4889,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

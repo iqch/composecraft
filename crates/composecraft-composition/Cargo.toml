@@ -6,6 +6,7 @@ license.workspace = true
 description = "PhotoCraft Composition session transport and progressive region sources"
 
 [dependencies]
+craft-nurbs.workspace = true
 composition-core.workspace = true
 composition-engine.workspace = true
 serde_json.workspace = true

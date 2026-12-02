@@ -6,6 +6,7 @@
 /.turns/
 /.versions/
 /scripts/python
+/scripts/pws
 /scripts/build/logs
 /scripts/build/tests
 /scripts/build/*.ps1

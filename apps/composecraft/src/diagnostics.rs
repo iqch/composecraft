@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
-pub const REVISION: &str = "CC-AUTOKEY-TWEAKS-R12.63";
+pub const REVISION: &str = env!("COMPOSECRAFT_BUILD_REVISION");
 const LIMIT: usize = 2400;
 
 pub(crate) struct Diagnostics {

@@ -15,3 +15,14 @@ Controls: Local creates/uses the node geometry. Input (live) rasterizes the curr
 Polygon/NURBS, Closed, Colored NURBS, vertex coordinate/color/weight/corner fields, Fill and Stroke independent toggles are in Controls. Double-click a vertex in Viewer for RGBA; right-click deletes a vertex. The movable + uses a 12 screen-pixel proximity threshold: cyan preview indicates a split on the curve. In NURBS mode the native refinement retains geometry and shifts neighboring controls. Distant insertion rebuilds topology. The yellow outline represents the actual evaluated curve, the gray lines the control polygon. Corner weight is locked in the UI in accordance with the native path editor. Clear Colored NURBS to revert to a plain stroke; enabling again creates default profiles (existing vertex RGBA remains stored). Tune appears for editable colored curves and exposes RGB/HSV, color domain, Width, Offset, and cross-stroke Opacity profiles. Drag handles; double-click plot or use + Point; right-click interior points to remove. All profiles are persisted through graph.set_op and presets. Native width range [0,2], offset [-1,1], opacity [0,1]. Offset amount is in pixels. Endpoints cannot change x or be removed.
 
 The output socket stays one packet, and a mixed packet is white. No separate sockets for profiles. Spline-only family has its own green color if such a node is added later. Core and GUI compile/test still need local verification. AniCraft source is not changed.
+
+## R81 — Opacity along the stroke and dynamic per-curve bindings
+
+Colored NURBS has both transverse Opacity and independent Length
+Opacity across the curve's normalized travel from first to last point.
+The renderer multiplies the two opacity profiles with authored alpha;
+RGB remains authored even when alpha evaluates to zero. Both profiles
+are persisted in `ColorStroke`, and old projects load Length Opacity
+as a constant 1 (CN.008). Bindings are grouped per existing PolyCurve
+block, with numeric suffixes. Removing a block removes its current
+GUI binding group without creating dummy placeholders.

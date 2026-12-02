@@ -41,3 +41,27 @@ other compositing applications. Do not promise equivalence to any external edito
 Keep [GUI](gui.md), [OpenFX host](ofx-host.md), [project status](project-status.md)
 and regression tests aligned with the implementation. Record which functions were
 compiled or exercised on Windows separately from code-review-only assertions.
+
+## Node View context menu, gradient presets, dynamic bindings (R81)
+
+Node creation is grouped under the right-click context menu on empty
+Node View canvas (Image / Draw / Merge / Color / Other / OpenFX).
+The standalone node-creation sidebar is not shown. The top graph
+toolbar is not expanded with a duplicate creation menu.
+
+Ramp Properties shows an editable row per existing gradient stop,
+with independent position and RGBA. Below the gradient preview strip,
+Gradient presets opens the existing node-preset catalog and draws
+each compatible preset as a color strip with contrasting label text.
+The adjacent Save action stores `gradient` and `mode` in the existing
+node-preset location and format. Bindings use `point_N` and `rgba_N`.
+
+PolyCurve Properties groups bindings by curve block, with numbered
+fields (`enabled_N`, `fill_N`, `stroke_N`, `stroke_width_N`, and
+`point_N_M`, `rgba_N_M`, `weight_N_M` for actual control points).
+Colored NURBS supports a separate length-opacity profile in both
+Properties and Tune, requiring Craft NURBS CN.008. Onscreen vertex
+RGBA uses the same compact color selector as Properties.
+
+These GUI changes require Craft Compositor R15; build ComposeCraft
+after the updated library is published/resolved.

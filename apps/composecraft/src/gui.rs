@@ -2184,19 +2184,6 @@ impl ComposeCraftApp {
         });
     }
 
-    fn palette(&mut self, ui: &mut egui::Ui) {
-        ui.vertical(|ui| {
-            for group in ["Img", "Draw", "Mrg", "Clr", "Oth"] {
-                ui.menu_button(group, |ui| {
-                    for &(name, kind, category) in CREATE_NODE_TYPES {
-                        if category == group && ui.button(name).clicked() { self.add_node_kind(kind); ui.close(); }
-                    }
-                    if group == "Oth" && ui.button("All plugin types…").clicked() { self.show_catalog = true; ui.close(); }
-                });
-            }
-        });
-    }
-
     fn node_info(&mut self, ui: &mut egui::Ui, node_id: NodeId) {
         let graph = self.snapshot();
         let Some(node) = graph.node(node_id).cloned() else {
@@ -2323,6 +2310,58 @@ impl ComposeCraftApp {
             }
         });
         if !open || saved { self.preset_dialog_node = None; }
+    }
+
+    fn ramp_preview_strip(ui: &mut egui::Ui, gradient: &composition_core::RampData, mode: composition_core::RampMode, name: &str) -> egui::Response {
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(100.0), 18.0), Sense::click());
+        let stops = composition_core::ramp_stops(gradient, mode);
+        for index in 0..96 {
+            let t = (index as f32 + 0.5) / 96.0;
+            let rgba = composition_core::ramp_color(&stops, mode, t);
+            let base = if index / 6 % 2 == 0 { 0.35 } else { 0.55 };
+            let c = |v: f32| (255.0 * (Self::display_srgb(v) * rgba[3] + base * (1.0 - rgba[3]))).clamp(0.0, 255.0) as u8;
+            let left = rect.left() + rect.width() * index as f32 / 96.0;
+            let right = rect.left() + rect.width() * (index + 1) as f32 / 96.0;
+            ui.painter().rect_filled(Rect::from_min_max(Pos2::new(left, rect.top()), Pos2::new(right, rect.bottom())), egui::CornerRadius::ZERO, Color32::from_rgb(c(rgba[0]), c(rgba[1]), c(rgba[2])));
+        }
+        if !name.is_empty() {
+            let center = composition_core::ramp_color(&stops, mode, 0.5);
+            let brightness = (center[0] * 0.2126 + center[1] * 0.7152 + center[2] * 0.0722) * center[3] + 0.45 * (1.0 - center[3]);
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, name, FontId::proportional(12.0), if brightness > 0.5 { Color32::BLACK } else { Color32::WHITE });
+        }
+        response
+    }
+
+    fn length_opacity_editor(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Debug, profile: &mut Profile) -> bool {
+        let mut changed = false;
+        egui::CollapsingHeader::new("Length Opacity").id_salt(("length-opacity", &key)).show(ui, |ui| {
+            ui.weak("Alpha multiplier along the stroke, from start (0) to end (1). Independent of width opacity.");
+            let mut remove = None;
+            for index in 0..profile.points.len() {
+                let count = profile.points.len();
+                ui.horizontal(|ui| {
+                    ui.label(format!("{}", index + 1));
+                    if index == 0 || index + 1 == count { ui.label(if index == 0 { "Start" } else { "End" }); }
+                    else {
+                        let lower = profile.points[index - 1][0] + 1e-6;
+                        let upper = profile.points[index + 1][0] - 1e-6;
+                        let mut position = profile.points[index][0];
+                        if Self::number_field(ui, (&key, index, "position"), &mut position) && lower <= upper { profile.points[index][0] = position.clamp(lower, upper); changed = true; }
+                        if ui.small_button("×").clicked() { remove = Some(index); }
+                    }
+                    let mut alpha = profile.points[index][1];
+                    if Self::number_field(ui, (&key, index, "alpha"), &mut alpha) { profile.points[index][1] = alpha.clamp(0.0, 1.0); changed = true; }
+                });
+            }
+            if let Some(index) = remove { profile.points.remove(index); changed = true; }
+            if profile.points.len() < 128 && ui.small_button("+ Point").clicked() {
+                let insert = profile.points.windows(2).enumerate().max_by(|(_, a), (_, b)| (a[1][0] - a[0][0]).total_cmp(&(b[1][0] - b[0][0]))).map(|(index, _)| index + 1).unwrap_or(1);
+                let a = profile.points[insert - 1]; let b = profile.points[insert];
+                profile.points.insert(insert, [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]);
+                changed = true;
+            }
+        });
+        changed
     }
 
     fn number_field<T>(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Debug, value: &mut T) -> bool
@@ -2712,9 +2751,60 @@ impl ComposeCraftApp {
                     if *mode == composition_core::RampMode::Conical { composition_core::seed_conical_vertices(gradient); }
                     changed = true;
                 }
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(1.0), 16.0), Sense::hover());
-                let stops = composition_core::ramp_stops(gradient, *mode);
-                for index in 0..128 { let t = (index as f32 + 0.5) / 128.0; let rgba = composition_core::ramp_color(&stops, *mode, t); let bg = if index / 8 % 2 == 0 { 0.3 } else { 0.5 }; let color = Color32::from_rgb((255.0 * (Self::display_srgb(rgba[0]) * rgba[3] + bg * (1.0 - rgba[3]))) as u8, (255.0 * (Self::display_srgb(rgba[1]) * rgba[3] + bg * (1.0 - rgba[3]))) as u8, (255.0 * (Self::display_srgb(rgba[2]) * rgba[3] + bg * (1.0 - rgba[3]))) as u8); let left = rect.left() + rect.width() * index as f32 / 128.0; let right = rect.left() + rect.width() * (index + 1) as f32 / 128.0; ui.painter().rect_filled(Rect::from_min_max(Pos2::new(left, rect.top()), Pos2::new(right, rect.bottom())), egui::CornerRadius::ZERO, color); }
+                Self::ramp_preview_strip(ui, gradient, *mode, "");
+                let kind = composecraft_automation::presets::node_type(&node.op);
+                if self.preset_catalog.get(&node.id).is_none_or(|(previous, _)| previous != &kind) {
+                    if let Some(value) = self.command("preset.list", json!({"id":node.id})) { self.preset_catalog.insert(node.id, (kind, value)); }
+                }
+                let catalog = self.preset_catalog.get(&node.id).map(|(_, value)| value.clone()).unwrap_or(Value::Null);
+                ui.horizontal(|ui| {
+                    ui.menu_button("Gradient presets ▾", |ui| {
+                        if let Some(items) = catalog.get("presets").and_then(Value::as_array) {
+                            for entry in items {
+                                let name = entry.get("name").and_then(Value::as_str).unwrap_or("");
+                                let path = entry.get("path").and_then(Value::as_str).unwrap_or("");
+                                let values = composecraft_automation::presets::load(&node, path, name).unwrap_or_default();
+                                if let Some(saved) = values.get("gradient").and_then(|value| serde_json::from_value::<composition_core::RampData>(value.clone()).ok()) {
+                                    let saved_mode = values.get("mode").and_then(|value| serde_json::from_value::<composition_core::RampMode>(value.clone()).ok()).unwrap_or(*mode);
+                                    if Self::ramp_preview_strip(ui, &saved, saved_mode, name).clicked() {
+                                        let frame = self.timeline_channel.frame();
+                                        if self.command("preset.apply", json!({"id":node.id,"name":name,"source":path,"frame":frame})).is_some() { self.status = format!("Gradient preset: {name}"); }
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    if ui.small_button("+ Save").on_hover_text("Save gradient and mode with the existing node presets").clicked() {
+                        self.preset_dialog_node = Some(node.id);
+                        self.preset_dialog_name = "Gradient".into();
+                        self.preset_dialog_suggestion.clear();
+                        self.preset_dialog_selected = HashSet::from(["gradient".into(), "mode".into()]);
+                    }
+                });
+                ui.separator();
+                ui.strong(format!("Gradient points ({})", gradient.vertices.len() + 2));
+                let mut remove = None;
+                for (index, vertex) in std::iter::once(&mut gradient.start).chain(std::iter::once(&mut gradient.end)).chain(gradient.vertices.iter_mut()).enumerate() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("#{}", index + 1));
+                        for (axis, value) in vertex.point.iter_mut().enumerate() {
+                            ui.label(if axis == 0 { "X" } else { "Y" });
+                            changed |= Self::number_field(ui, (node.id, "ramp-point", index, axis), value);
+                        }
+                        changed |= Self::straight_vertex_color_button(ui, &mut vertex.rgba, true);
+                        if index >= 2 && ui.small_button("×").clicked() { remove = Some(index - 2); }
+                    });
+                }
+                if let Some(index) = remove { gradient.vertices.remove(index); changed = true; }
+                if gradient.vertices.len() < 256 && ui.small_button("+ Point").clicked() {
+                    let rgba = composition_core::ramp_color(&composition_core::ramp_stops(gradient, *mode), *mode, 0.5);
+                    gradient.vertices.push(composition_core::RampVertex {
+                        point: [(gradient.start.point[0] + gradient.end.point[0]) * 0.5, (gradient.start.point[1] + gradient.end.point[1]) * 0.5],
+                        rgba,
+                    });
+                    changed = true;
+                }
                 changed |= Self::generator_properties(ui, node.id, options);
             }
             NodeOp::PolyCurve { curve, curve_source, extra_curves, primary_enabled, primary_file_path, primary_file, primary_blend, fill_enabled, stroke_enabled, fill, stroke, stroke_width, join, cap, adaptive_sampling, max_segment_length_px, max_deviation_px, options } => {
@@ -2810,6 +2900,9 @@ impl ComposeCraftApp {
                         if colored && curve.mode != CurveMode::Nurbs { curve.mode = CurveMode::Nurbs; curve.native = None; }
                         changed = true;
                     }
+                    if let Some(style) = curve.colored.as_mut() {
+                        changed |= Self::length_opacity_editor(ui, (node.id, 1), &mut style.length_opacity);
+                    }
                     let mut topology_changed = false;
                     egui::CollapsingHeader::new(format!("Vertices ({})", curve.vertices.len())).id_salt((node.id, "poly-vertices")).show(ui, |ui| {
                         for (index, vertex) in curve.vertices.iter_mut().enumerate() {
@@ -2875,6 +2968,9 @@ impl ComposeCraftApp {
                         changed |= Self::enum_dropdown(ui,(node.id,"extra-join",index),&mut block.join,&[("Round",composition_core::StrokeJoin::Round),("Bevel",composition_core::StrokeJoin::Bevel),("Miter",composition_core::StrokeJoin::Miter)]);
                         let mut colored = block.curve.colored.is_some();
                         if ui.checkbox(&mut colored,"Colored NURBS").changed() { block.curve.colored = colored.then(|| block.curve.colored.clone().unwrap_or_default()); changed = true; }
+                        if let Some(style) = block.curve.colored.as_mut() {
+                            changed |= Self::length_opacity_editor(ui, (node.id, index + 2), &mut style.length_opacity);
+                        }
                         let mut load_block_path = false;
                         ui.horizontal(|ui| {
                             ui.label("Curve JSON");
@@ -3140,8 +3236,26 @@ impl ComposeCraftApp {
         egui::CollapsingHeader::new("Bindings").id_salt((node.id,"bindings")).default_open(true).show(ui, |ui| {
             let mut parameters = node.parameter_values_at(frame);
             if let NodeOp::AnimCurve { splines, .. } = &node.op { for spline in splines { parameters.insert(spline.name.clone(), json!(0.0)); } }
+            let mut groups: std::collections::BTreeMap<usize, Vec<(String, Value)>> = std::collections::BTreeMap::new();
             for (name, value) in parameters {
                 if !composition_core::bindable(&value) { continue; }
+                if matches!(&node.op, NodeOp::PolyCurve { .. }) && matches!(name.as_str(), "fill" | "stroke" | "stroke_width" | "primary_enabled") { continue; }
+                let group = match &node.op {
+                    NodeOp::Ramp { .. } => name.rsplit_once('_').filter(|(prefix, _)| *prefix == "point" || *prefix == "rgba").and_then(|(_, n)| n.parse::<usize>().ok()).unwrap_or(0),
+                    NodeOp::PolyCurve { .. } => {
+                        let parts: Vec<_> = name.split('_').collect();
+                        match parts.as_slice() {
+                            ["stroke", "width", n] => n.parse::<usize>().unwrap_or(0),
+                            ["fill", n] | ["stroke", n] | ["enabled", n] => n.parse::<usize>().unwrap_or(0),
+                            ["point", n, _] | ["rgba", n, _] | ["weight", n, _] => n.parse::<usize>().unwrap_or(0),
+                            _ => 0,
+                        }
+                    },
+                    _ => 0,
+                };
+                groups.entry(group).or_default().push((name, value));
+            }
+            let mut draw_binding = |ui: &mut egui::Ui, name: String, value: Value| {
                 let output = matches!(&node.op, NodeOp::AnimCurve { splines, .. } if splines.iter().any(|s| s.name == name));
                 let evaluated = context.as_ref().and_then(|ctx| graph.resolved_parameter(node.id, &name, frame, ctx)).unwrap_or_else(||value.clone());
                 let mut binding = node.bindings.get(&name).cloned().unwrap_or_default();
@@ -3172,6 +3286,16 @@ impl ComposeCraftApp {
                         self.command("graph.binding.set",json!({"id":node.id,"name":name,"binding":""})); ui.close();
                     }
                 });
+            };
+            for (index, entries) in groups {
+                if index == 0 {
+                    for (name, value) in entries { draw_binding(ui, name, value); }
+                } else {
+                    let title = match &node.op { NodeOp::Ramp { .. } => format!("Point {index} bindings"), NodeOp::PolyCurve { .. } => format!("Curve {index} bindings"), _ => format!("Bindings {index}") };
+                    egui::CollapsingHeader::new(title).id_salt((node.id, "binding-group", index)).default_open(true).show(ui, |ui| {
+                        for (name, value) in entries { draw_binding(ui, name, value); }
+                    });
+                }
             }
             ui.weak("Bindings: Node.parameter, $context, component list (a.x, b.y), or node name (x/y/z/w; red/green/blue/alpha or r/g/b/a). Right-click to copy/paste.");
         });
@@ -3712,25 +3836,13 @@ impl ComposeCraftApp {
         let Some(ref mut rgba) = rgba else { self.drawing_color_target = None; return; };
         let mut open = true;
         let mut changed = false;
-        let mut window = egui::Window::new(format!("Vertex {} RGBA", index+1)).id(egui::Id::unique(("drawing-vertex-color",id,layer,index))).open(&mut open).resizable(false);
+        let mut window = egui::Window::new(format!("Color {}", index+1)).id(egui::Id::unique(("drawing-vertex-color",id,layer,index))).open(&mut open).title_bar(false).resizable(false).default_width(102.0).min_width(102.0);
         if let Some(position) = self.drawing_color_anchor.take() { window = window.current_pos(position); }
         window.show(ctx, |ui| {
-            changed |= Self::straight_vertex_color_button(ui, rgba, false);
-            for (index, channel) in ["R", "G", "B", "A"].into_iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(channel);
-                    let mut value = rgba[index];
-                    if ui.add(egui::Slider::new(&mut value, 0.0..=1.0)).changed() {
-                        let edit = if index == 3 { (None, Some(value)) } else {
-                            let mut rgb = [rgba[0], rgba[1], rgba[2]];
-                            rgb[index] = value;
-                            (Some(rgb), None)
-                        };
-                        changed |= Self::apply_straight_rgba_edit(rgba, edit.0, edit.1);
-                    }
-                });
-            }
-            ui.weak("RGB is preserved at A = 0; alpha only changes visibility.");
+            ui.horizontal(|ui| {
+                changed |= Self::straight_vertex_color_button(ui, rgba, true);
+                if ui.small_button("×").clicked() { ui.close(); }
+            });
         });
         if changed { match &mut op {
             NodeOp::Ramp { gradient, .. } => { let vertex = match index { 0 => &mut gradient.start, 1 => &mut gradient.end, _ => &mut gradient.vertices[index-2] }; vertex.rgba = *rgba; }
@@ -4445,6 +4557,9 @@ impl ComposeCraftApp {
         ui.separator();
         ui.label("Opacity across stroke");
         changed |= Self::spline_widget(ui,(id,"opacity-profile"),&mut style.opacity,0.0,1.0);
+        ui.separator();
+        ui.label("Opacity along curve");
+        changed |= Self::spline_widget(ui,(id,"length-opacity-profile"),&mut style.length_opacity,0.0,1.0);
         if changed && self.command("graph.set_op",json!({"id":id,"op":op})).is_some() { self.dirty = true; }
     }
 
@@ -5464,8 +5579,14 @@ impl ComposeCraftApp {
                 self.show_node_search = true;
                 ui.close();
             }
-            for &(label, kind, _) in CREATE_NODE_TYPES {
-                if ui.button(label).clicked() { self.add_node_kind(kind); ui.close(); }
+            ui.separator();
+            for (group, heading) in [("Img", "Image"), ("Draw", "Draw"), ("Mrg", "Merge"), ("Clr", "Color"), ("Oth", "Other")] {
+                ui.menu_button(heading, |ui| {
+                    for &(name, kind, category) in CREATE_NODE_TYPES {
+                        if category == group && ui.button(name).clicked() { self.add_node_kind(kind); ui.close(); }
+                    }
+                    if group == "Oth" && ui.button("Node Catalog...").clicked() { self.show_catalog = true; ui.close(); }
+                });
             }
             ui.separator();
             if !self.ofx_browser.is_empty() {
@@ -5876,9 +5997,8 @@ impl eframe::App for ComposeCraftApp {
             ui.separator();
             let available = ui.available_size();
             let height = available.y.max(0.0);
-            let toolbar_width = 47.0;
             let divider_width = 2.0;
-            let columns_width = (available.x - toolbar_width - divider_width).max(0.0);
+            let columns_width = (available.x - divider_width).max(0.0);
             let minimum_workspace = 260.0_f32.min(columns_width * 0.55);
             let minimum_inspector = 180.0_f32.min(columns_width * 0.35);
             let maximum_inspector = (columns_width - minimum_workspace).max(minimum_inspector);
@@ -5886,12 +6006,7 @@ impl eframe::App for ComposeCraftApp {
             let inspector_width = if self.inspector_collapsed { 0.0 } else if self.workspace_collapsed { columns_width } else { self.inspector_width };
             let main_width = (columns_width - inspector_width).max(0.0);
             let (root, _) = ui.allocate_exact_size(available, Sense::hover());
-            let palette_rect = Rect::from_min_size(root.min, Vec2::new(toolbar_width, height));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(palette_rect), |ui| {
-                ui.set_clip_rect(palette_rect);
-                self.palette(ui);
-            });
-            let start_x = root.left() + toolbar_width;
+            let start_x = root.left();
             let (main_rect, inspector_rect, divider_rect) = if self.inspector_on_left {
                 (
                     Rect::from_min_size(Pos2::new(start_x + inspector_width + divider_width, root.top()), Vec2::new(main_width, height)),

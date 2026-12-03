@@ -4800,6 +4800,20 @@ impl ComposeCraftApp {
             changed |= ui.add_enabled(fractal, egui::Slider::new(&mut settings.octaves, 1..=12).show_value(true)).changed();
         });
         changed |= Self::scalar_parameter_row(ui, id, "Frequency", &mut settings.frequency, 0.00001, 0.1, true);
+        // Spatial pattern zoom is independent of both Pixel Scale and Displace strength.
+        // A log slider makes the full 0.001..1000 range usable while retaining exact entry.
+        ui.horizontal(|ui| {
+            ui.label("Zoom");
+            let mut typed = settings.zoom;
+            if Self::number_field(ui, (id, "pattern-zoom"), &mut typed) && typed.is_finite() && (0.001..=1000.0).contains(&typed) {
+                settings.zoom = typed;
+                changed = true;
+            }
+            changed |= ui.add_sized([ui.available_width().max(72.0), 18.0],
+                egui::Slider::new(&mut settings.zoom, 0.001..=1000.0).logarithmic(true).show_value(false))
+                .on_hover_text("Pattern scale: 2.0 means twice as large details; 0.5 means half as large. Does not change Displace strength.")
+                .changed();
+        });
         ui.add_enabled_ui(fractal, |ui| {
             changed |= Self::scalar_parameter_row(ui, id, "Lacunarity", &mut settings.lacunarity, 1.0, 4.0, true);
             changed |= Self::scalar_parameter_row(ui, id, "Gain", &mut settings.gain, 0.0, 0.99, false);

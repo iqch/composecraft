@@ -1,4 +1,4 @@
-use composition_core::{CurveMode, CurveSource, PolyData, ColorMode, Domain, Profile, parse_ofx_controls, BoundaryMode, FitAlign, FitBorderMode, FitMode, Graph, InterpolationMode, MergeFormatSource, MergeOperation, Node, NodeId, NodeOp, OnscreenControlKind, OnscreenGizmo, OnscreenGizmoLayer, OnscreenGizmoShape};
+use composition_core::{CurveMode, CurveSource, PolyData, ColorMode, Domain, Profile, parse_ofx_controls, BoundaryMode, FitAlign, FitBorderMode, FitMode, Graph, InterpolationMode, MergeFormatSource, MergeOperation, MaskChannel, Node, NodeId, NodeOp, OnscreenControlKind, OnscreenGizmo, OnscreenGizmoLayer, OnscreenGizmoShape};
 use eframe::egui;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use composecraft_automation::{remoting::RemoteServer, Controller, available_render_workers, display_prepared_viewer, render_preview_snapshot};
@@ -393,6 +393,7 @@ struct ComposeCraftApp {
     last_output_key: String,
     thumbnail_keys: HashMap<NodeId, String>,
     remote_server: Option<RemoteServer>,
+    remote_error: Option<String>,
     remote_port: u16,
     remote_token: Option<String>,
     show_render_queue: bool,
@@ -572,6 +573,7 @@ impl ComposeCraftApp {
             last_output_key: String::new(),
             thumbnail_keys: HashMap::new(),
             remote_server: None,
+            remote_error: None,
             remote_port: options.control_port,
             remote_token: options.control_token,
             show_render_queue: false,
@@ -2176,13 +2178,24 @@ impl ComposeCraftApp {
                 if let Some(host) = self.python.as_ref() { python_menu::render_contents(ui, &["Help".to_owned()], &python_snapshot, host, &mut self.console_log, &self.icon_assets); } ui.label("ComposeCraft — see README.md and docs/gui.md"); });
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button(if self.remote_server.is_some() { format!("API :{}", self.remote_port) } else { "API: OFF".to_owned() }, |ui| {
+                ui.menu_button(if self.remote_server.is_some() { format!("API :{}", self.remote_port) } else if self.remote_error.is_some() { "API: ERROR".to_owned() } else { "API: OFF".to_owned() }, |ui| {
                     ui.label("Automation · localhost JSON TCP");
-                    ui.label(format!("127.0.0.1:{}", self.remote_port));
+                    if self.remote_server.is_some() {
+                        ui.label(format!("127.0.0.1:{}", self.remote_port));
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.label("Port");
+                            ui.add(egui::DragValue::new(&mut self.remote_port).range(0..=65535))
+                                .on_hover_text("Local TCP listener port (0 = system-assigned)");
+                        });
+                    }
                     if let Some(server) = self.remote_server.as_ref() {
                         if ui.button("Copy access token").clicked() { ui.ctx().copy_text(server.token().to_string()); ui.close(); }
                         if ui.button("Disable access").clicked() { self.toggle_remoting(); ui.close(); }
-                    } else if ui.button("Enable access").clicked() { self.toggle_remoting(); ui.close(); }
+                    } else {
+                        if let Some(error) = self.remote_error.as_deref() { ui.colored_label(Color32::from_rgb(226, 100, 90), error); }
+                        if ui.button("Enable access / Retry").clicked() { self.toggle_remoting(); ui.close(); }
+                    }
                 });
             });
         });
@@ -2396,6 +2409,23 @@ impl ComposeCraftApp {
         let minimum = low.min(value - padding).max(if positive { 0.0001 } else { -f32::MAX });
         let maximum = high.max(value + padding).min(f32::MAX).max(minimum + 0.0001);
         minimum..=maximum
+    }
+
+    /// Shared Grade / ColorCorrect mask controls; the node's second input is
+    /// always named Mask. With nothing connected, this section is inert.
+    fn mask_controls(ui: &mut egui::Ui, id: NodeId, channel: &mut MaskChannel, invert: &mut bool) -> bool {
+        let mut changed = false;
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Mask (input 2)");
+            changed |= Self::enum_dropdown(ui, (id, "mask-channel"), channel, &[
+                ("Luma", MaskChannel::Luma), ("Red", MaskChannel::Red), ("Green", MaskChannel::Green),
+                ("Blue", MaskChannel::Blue), ("Alpha", MaskChannel::Alpha),
+            ]);
+            changed |= ui.checkbox(invert, "Invert").changed();
+        });
+        ui.small("Optional raster input: linear luma or a straight RGB / alpha channel. Mix controls overall strength.");
+        changed
     }
 
     fn scalar_parameter_row(ui: &mut egui::Ui, node: NodeId, label: &str, value: &mut f32, low: f32, high: f32, positive: bool) -> bool {
@@ -3167,7 +3197,7 @@ impl ComposeCraftApp {
             NodeOp::Exposure { stops } => {
                 ui.horizontal(|ui| { ui.label("Exposure"); changed |= ui.add(egui::Slider::new(stops, -10.0..=10.0)).changed(); });
             }
-            NodeOp::Grade { black_point, white_point, lift, gain, multiply, offset, gamma, clamp_black, clamp_white, mix } => {
+            NodeOp::Grade { black_point, white_point, lift, gain, multiply, offset, gamma, clamp_black, clamp_white, mix, mask_channel, mask_invert } => {
                 for (label, rgb, low, high, positive) in [
                     ("Black Point", black_point, -1.0, 2.0, false),
                     ("White Point", white_point, -1.0, 4.0, false),
@@ -3182,18 +3212,37 @@ impl ComposeCraftApp {
                 changed |= ui.checkbox(clamp_black, "Clamp Black").changed();
                 changed |= ui.checkbox(clamp_white, "Clamp White").changed();
                 changed |= ui.add(egui::Slider::new(mix, 0.0..=1.0).text("Mix")).changed();
+                changed |= Self::mask_controls(ui, node.id, mask_channel, mask_invert);
             }
-            NodeOp::ColorCorrect { saturation, contrast, gamma, gain, offset, mix } => {
+            NodeOp::ColorCorrect { saturation, contrast, gamma, gain, offset, mix, pivot, temperature, tint,
+                shadows, midtones, highlights, shadows_saturation, midtones_saturation, highlights_saturation,
+                mask_channel, mask_invert } => {
+                ui.label("Master");
                 for (label, value, low, high, positive) in [
                     ("Saturation", saturation, 0.0, 2.0, false),
                     ("Contrast", contrast, 0.01, 4.0, true),
+                    ("Pivot", pivot, 0.01, 1.0, true),
+                    ("Temperature", temperature, -1.0, 1.0, false),
+                    ("Tint", tint, -1.0, 1.0, false),
                     ("Gamma", gamma, 0.01, 4.0, true),
                     ("Gain", gain, -2.0, 4.0, false),
                     ("Offset", offset, -2.0, 2.0, false),
                 ] {
                     changed |= Self::scalar_parameter_row(ui, node.id, label, value, low, high, positive);
                 }
+                ui.collapsing("Shadows / Midtones / Highlights", |ui| {
+                    for (label, channels, sat) in [
+                        ("Shadows", shadows, shadows_saturation),
+                        ("Midtones", midtones, midtones_saturation),
+                        ("Highlights", highlights, highlights_saturation),
+                    ] {
+                        ui.label(label);
+                        changed |= Self::grade_rgb_row(ui, node.id, label, channels, 0.0, 2.0, false);
+                        changed |= Self::scalar_parameter_row(ui, node.id, &format!("{label} saturation"), sat, 0.0, 2.0, false);
+                    }
+                });
                 changed |= ui.add(egui::Slider::new(mix, 0.0..=1.0).text("Mix")).changed();
+                changed |= Self::mask_controls(ui, node.id, mask_channel, mask_invert);
             }
             NodeOp::Merge { operation: mode, mix, format_source, swap } => {
                 changed |= ui.checkbox(swap, "Swap A/B").changed();
@@ -4974,17 +5023,30 @@ impl ComposeCraftApp {
     fn toggle_remoting(&mut self) {
         if let Some(mut service) = self.remote_server.take() {
             service.stop();
-            self.status = "Remoting disabled".into();
+            self.remote_error = None;
+            self.status = "Local control disabled".into();
             return;
         }
         match RemoteServer::start(Arc::clone(&self.controller), self.remote_port, self.remote_token.clone()) {
             Ok(service) => {
                 self.remote_port = service.address().port();
                 self.remote_token = Some(service.token().to_string());
-                self.status = format!("Remoting enabled on {}", service.address());
+                self.remote_error = None;
+                self.status = format!("Local control enabled on {}", service.address());
+                self.diagnostics.push(&self.status);
                 self.remote_server = Some(service);
             }
-            Err(error) => self.status = format!("Remoting: {error}"),
+            Err(error) => {
+                // Keep the GUI running even if the listener cannot bind.
+                // A Windows-subsystem GUI has no visible stderr, so retain a
+                // dismissible error window and log the failure in Diagnostics.
+                let message = format!("Cannot start local control at 127.0.0.1:{}: {error}", self.remote_port);
+                self.status = message.clone();
+                self.diagnostics.push(format!("ERROR: {message}"));
+                eprintln!("ComposeCraft: {message}");
+                self.remote_error = Some(message);
+                self.show_diagnostics = true;
+            }
         }
     }
 
@@ -5342,7 +5404,7 @@ impl ComposeCraftApp {
         for node in graph.nodes() {
             let ports = self.node_ports.entry(node.id).or_insert_with(|| NodePorts::new(node.inputs.len()));
             if matches!(&node.op, NodeOp::SdfMeta { .. }) && ports.inputs.len() != node.inputs.len() { ports.inputs = NodePorts::new(node.inputs.len()).inputs; }
-            else if matches!(&node.op, NodeOp::PolyCurve { .. }) && ports.inputs.len() == 1 && node.inputs.len() == 2 {
+            else if matches!(&node.op, NodeOp::PolyCurve { .. } | NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. }) && ports.inputs.len() == 1 && node.inputs.len() == 2 {
                 if ports.inputs[0].side == Side::Top && (ports.inputs[0].t - 0.5).abs() < 0.001 { ports.inputs[0].t = 1.0 / 3.0; }
                 ports.inputs.push(Port::new(Side::Top, 2.0 / 3.0));
             } else { ports.inputs.resize(node.inputs.len(), Port::new(Side::Top, 0.5)); }
@@ -6228,6 +6290,24 @@ impl eframe::App for ComposeCraftApp {
             }
             self.show_diagnostics = open;
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if let Some(error) = self.remote_error.clone() {
+            let mut dismissed = false;
+            let mut retry = false;
+            egui::Window::new("ComposeCraft — local control unavailable")
+                .collapsible(false).resizable(false).default_width(500.0)
+                .show(&ctx, |ui| {
+                    ui.colored_label(Color32::from_rgb(226, 100, 90), "Control server did not start; the editor remains available.");
+                    ui.label(error);
+                    ui.label("Check whether another process is using the port, then retry or choose a different port.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Retry").clicked() { retry = true; }
+                        if ui.button("Dismiss").clicked() { dismissed = true; }
+                        if ui.button("Diagnostics").clicked() { self.show_diagnostics = true; }
+                    });
+                });
+            if dismissed { self.remote_error = None; }
+            else if retry { self.remote_error = None; self.toggle_remoting(); }
         }
         self.node_search_dialog(&ctx);
         self.node_catalog_dialog(&ctx);

@@ -44,7 +44,15 @@ pub fn main_entry() {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = dispatch(&args);
     if let Err(error) = result {
-        eprintln!("Error: {error}");
+        eprintln!("ComposeCraft: {error}");
+        // Windows GUI builds have no attached console; stderr would be invisible.
+        // Only GUI startup failures show a native message box. CLI tools keep stderr.
+        #[cfg(all(windows, feature = "gui"))]
+        if args.is_empty() || args.first().is_some_and(|arg| arg == "gui" || arg.starts_with('-')) {
+            let _ = rfd::MessageDialog::new().set_title("ComposeCraft could not start")
+                .set_description(format!("{error}\n\nTry 'composecraft --help' for supported options."))
+                .set_level(rfd::MessageLevel::Error).show();
+        }
         std::process::exit(1);
     }
 }
@@ -59,11 +67,26 @@ fn dispatch(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if matches!(args.first().map(String::as_str), Some("compose-render")) && args.len() == 3 { return compose_render(&args[1], &args[2]); }
     #[cfg(feature = "python")]
     if args.first().is_some_and(|command| command == "python") && args.len() == 2 { return python::run_file(&args[1]); }
+    let options = parse_gui_options(args)?;
+    start_gui(options)
+}
+
+/// Parse GUI options independently of the window, so headless tests can
+/// exercise all supported forms of --control and their order.
+fn parse_gui_options(args: &[String]) -> Result<GuiOptions, Box<dyn std::error::Error>> {
     let mut options = GuiOptions::default();
     let mut index = usize::from(args.first().is_some_and(|command| command == "gui"));
     while index < args.len() {
         match args[index].as_str() {
-            "--control" | "--remoting" => options.remoting = true,
+            "--control" | "--remoting" => {
+                options.remoting = true;
+                // Accept the intuitive --control 7985 form as well as the
+                // historical --control --control-port 7985 spelling.
+                if args[index] == "--control" && args.get(index + 1).is_some_and(|next| !next.is_empty() && next.bytes().all(|b| b.is_ascii_digit())) {
+                    index += 1;
+                    options.control_port = args[index].parse::<u16>().map_err(|_| "--control port must be an integer in 0..=65535")?;
+                }
+            }
             "--no-control" => options.remoting = false,
             "--composition-session" => options.composition = true,
             "--anicraft-effect-file" => {
@@ -80,11 +103,15 @@ fn dispatch(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             }
             "--control-port" => {
                 index += 1;
-                options.control_port = args.get(index).ok_or("--control-port needs a port")?.parse::<u16>()?;
+                options.control_port = args.get(index).ok_or("--control-port needs a port")?.parse::<u16>().map_err(|_| "--control-port must be an integer in 0..=65535")?;
                 options.remoting = true;
             }
             argument if argument.starts_with("--control-port=") => {
-                options.control_port = argument.trim_start_matches("--control-port=").parse::<u16>()?;
+                options.control_port = argument.trim_start_matches("--control-port=").parse::<u16>().map_err(|_| "--control-port must be an integer in 0..=65535")?;
+                options.remoting = true;
+            }
+            argument if argument.starts_with("--control=") => {
+                options.control_port = argument.trim_start_matches("--control=").parse::<u16>().map_err(|_| "--control port must be an integer in 0..=65535")?;
                 options.remoting = true;
             }
             other => return Err(format!("unknown argument: {other}").into()),
@@ -93,7 +120,7 @@ fn dispatch(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     if options.effect_raster.is_some() && options.effect_file.is_none() { return Err("--anicraft-effect-raster requires --anicraft-effect-file".into()); }
     if options.effect_file.is_some() && options.composition { return Err("AniCraft effects and PhotoCraft sessions are mutually exclusive".into()); }
-    start_gui(options)
+    Ok(options)
 }
 
 #[cfg(feature = "gui")]
@@ -107,7 +134,9 @@ fn start_gui(_options: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
 
 fn help() {
     println!("ComposeCraft 0.3 — composition-core / composition-engine");
-    println!("  composecraft [gui] [--control] [--control-port PORT]");
+    println!("  composecraft [gui] [--control [PORT]] [--control-port PORT] [--no-control]");
+    println!("  --control=PORT and --control-port=PORT also work; 0 requests an available local port");
+    println!("  Control errors are reported in the GUI; the editor stays open when the port cannot bind");
     println!("  cc --composition-session - PhotoCraft Composition editor session");
     println!("  cc --anicraft-effect-file SCRIPT.json --anicraft-effect-raster FRAME.png --anicraft-effect-title TITLE - embedded AniCraft editor");
     println!("  composecraft demo     - render a sample graph in CLI");
@@ -174,4 +203,35 @@ fn agent() -> Result<(), Box<dyn std::error::Error>> {
         stdout.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod control_arguments_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<GuiOptions, Box<dyn std::error::Error>> {
+        parse_gui_options(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn control_supports_positional_and_named_ports() {
+        for spelling in [vec!["--control", "7985"], vec!["gui", "--control-port", "7985"],
+            vec!["--control-port=7985"], vec!["--control=7985"]] {
+            let options = parse(&spelling).expect("valid control invocation");
+            assert!(options.remoting);
+            assert_eq!(options.control_port, 7985);
+        }
+        let default = parse(&["--control"]).expect("default port");
+        assert!(default.remoting);
+        assert_eq!(default.control_port, 50495);
+        assert!(!parse(&["--control", "7985", "--no-control"]).unwrap().remoting);
+    }
+
+    #[test]
+    fn control_rejects_invalid_ports_without_starting_gui() {
+        assert!(parse(&["--control", "99999"]).is_err());
+        assert!(parse(&["--control-port", "nonsense"]).is_err());
+        assert!(parse(&["--control-port"]).is_err());
+        assert!(parse(&["--control", "invalid"]).is_err());
+    }
 }

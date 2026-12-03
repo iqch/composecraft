@@ -200,3 +200,20 @@ mod tests {
         server.stop();
     }
 }
+
+#[cfg(test)]
+mod listener_error_tests {
+    use super::*;
+
+    #[test]
+    fn occupied_port_returns_a_descriptive_error_without_panicking() {
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).expect("reserve local TCP port");
+        let port = occupied.local_addr().expect("port").port();
+        let controller = Arc::new(Mutex::new(Controller::new()));
+        let result = RemoteServer::start(controller, port, None);
+        assert!(result.is_err(), "listener must not bind the already-reserved port");
+        let error = result.err().expect("bind error");
+        assert!(error.contains("cannot bind local control port"));
+        assert!(error.contains(&port.to_string()));
+    }
+}

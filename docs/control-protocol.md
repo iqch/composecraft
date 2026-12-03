@@ -58,3 +58,23 @@ For Read/Write fields and proposed agent-managed frames or socket stream descrip
 ## Pipeline topology commands (2026-11-21)
 
 The shared controller also supports `graph.detach` with `{"id": 4, "mode": "all"}`, `{"id": 4, "mode": "outputs"}` and `{"id": 4, "mode": "inputs"}`; `graph.insert_after` with `{"source": 1, "inserted": 4}`; and `graph.add_after` with `{"source": 1, "name": "Invert", "op": {"kind": "invert"}}`. Existing `graph.remove` now bypasses deleted nodes, and `graph.splice` accepts a processing node with at least one input, preserving the target's other input slots. Each command is one undoable transaction. Authenticated localhost remoting allows these topology operations, but rejects file-I/O and native OpenFX node creation through `graph.add_after` just as it does through `graph.add`.
+
+## CLI control flags and non-fatal errors (ComposeCraft R96)
+
+For GUI startup, all of the following are supported:
+
+```cmd
+composecraft.exe --control
+composecraft.exe --control 7985
+composecraft.exe --control --control-port 7985
+composecraft.exe --control-port 7985
+composecraft.exe --control=7985
+composecraft.exe --control-port=7985
+composecraft.exe --no-control
+```
+
+`--control` without a port uses 50495; `0` requests an automatically assigned loopback port. The `--control-port` flag enables the listener without requiring `--control`. `--no-control` disables it if it occurs later in the argument list. An invalid port or unknown CLI argument is a startup error: Windows GUI builds now show a native error dialog instead of silently exiting with hidden stderr.
+
+If a valid port cannot be bound (already in use, denied, or invalid control token), the **GUI remains open**; it records the reason in Diagnostics and shows a dismissible error window. The API menu allows changing the port and retrying the listener without restarting ComposeCraft. The listen address is strictly `127.0.0.1`.
+
+Remote connections still require the existing 64-character hexadecimal access token. CLI support does not weaken the protocol's authorization contract or enable network access to file-backed operations.

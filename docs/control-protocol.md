@@ -78,3 +78,23 @@ composecraft.exe --no-control
 If a valid port cannot be bound (already in use, denied, or invalid control token), the **GUI remains open**; it records the reason in Diagnostics and shows a dismissible error window. The API menu allows changing the port and retrying the listener without restarting ComposeCraft. The listen address is strictly `127.0.0.1`.
 
 Remote connections still require the existing 64-character hexadecimal access token. CLI support does not weaken the protocol's authorization contract or enable network access to file-backed operations.
+
+## Window stacking and standalone launch (ComposeCraft R97)
+
+`--control` / `--control-port` only start the loopback control listener; neither
+flag pins the ComposeCraft window above other applications. `--composition-session`
+also uses ordinary window stacking. Plain GUI startup is **not** always-on-top.
+
+To explicitly keep the window above other applications, launch with `--topmost`
+(or its synonym `--always-on-top`):
+
+```cmd
+composecraft.exe --topmost
+composecraft.exe --control 7985 --topmost
+```
+
+The editor opened with `--anicraft-effect-file SCRIPT.json` remains always-on-top
+even without an explicit `--topmost`, because that mode is an editor window
+belonging to an AniCraft workflow. Other AniCraft launch workflows that need
+this behavior should pass `--topmost` explicitly. Neither option changes TCP
+control authentication, listener behavior, or the contents of saved graphs.

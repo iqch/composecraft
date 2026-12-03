@@ -288,7 +288,10 @@ pub fn start(options: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
     let (width, height) = image.dimensions();
     let icon = egui::IconData { rgba: image.into_raw(), width, height };
     let viewport = egui::ViewportBuilder::default().with_inner_size([1320.0, 840.0]).with_min_inner_size([900.0, 600.0]).with_icon(icon);
-    let viewport = if options.remoting || options.composition || options.effect_file.is_some() { viewport.with_always_on_top() } else { viewport };
+    // API control and PhotoCraft composition sessions do not imply window stacking.
+    // AniCraft effect-file sessions keep their editor above the host; all other
+    // launches require --topmost / --always-on-top explicitly.
+    let viewport = if options.wants_topmost() { viewport.with_always_on_top() } else { viewport };
     let native_options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
         &format!("ComposeCraft GUI [{REVISION}]"),

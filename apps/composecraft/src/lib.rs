@@ -26,6 +26,9 @@ use std::io::{self, BufRead, Write};
 #[derive(Clone)]
 pub struct GuiOptions {
     pub remoting: bool,
+    /// Independent of the TCP listener and PhotoCraft composition-session mode.
+    /// An AniCraft effect-file session is topmost even without this explicit flag.
+    pub topmost: bool,
     pub control_port: u16,
     pub control_token: Option<String>,
     pub composition: bool,
@@ -36,7 +39,15 @@ pub struct GuiOptions {
 
 impl Default for GuiOptions {
     fn default() -> Self {
-        Self { remoting: false, control_port: 50495, control_token: env::var("COMPOSECRAFT_CONTROL_TOKEN").ok().filter(|token| !token.is_empty()), composition: false, effect_file: None, effect_raster: None, effect_title: None }
+        Self { remoting: false, topmost: false, control_port: 50495, control_token: env::var("COMPOSECRAFT_CONTROL_TOKEN").ok().filter(|token| !token.is_empty()), composition: false, effect_file: None, effect_raster: None, effect_title: None }
+    }
+}
+
+impl GuiOptions {
+    /// Normal GUI/control/composition launches stay in the regular Windows z-order.
+    /// AniCraft editing sessions are deliberately pinned above their host.
+    pub(crate) fn wants_topmost(&self) -> bool {
+        self.topmost || self.effect_file.is_some()
     }
 }
 
@@ -88,6 +99,8 @@ fn parse_gui_options(args: &[String]) -> Result<GuiOptions, Box<dyn std::error::
                 }
             }
             "--no-control" => options.remoting = false,
+            // Window stacking is deliberately separate from API remoting.
+            "--topmost" | "--always-on-top" => options.topmost = true,
             "--composition-session" => options.composition = true,
             "--anicraft-effect-file" => {
                 index += 1;
@@ -134,7 +147,9 @@ fn start_gui(_options: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
 
 fn help() {
     println!("ComposeCraft 0.3 — composition-core / composition-engine");
-    println!("  composecraft [gui] [--control [PORT]] [--control-port PORT] [--no-control]");
+    println!("  composecraft [gui] [--control [PORT]] [--control-port PORT] [--no-control] [--topmost]");
+    println!("  --topmost (alias --always-on-top) keeps the window above others; off by default");
+    println!("  --control and --composition-session do not enable topmost; AniCraft effect-file sessions do");
     println!("  --control=PORT and --control-port=PORT also work; 0 requests an available local port");
     println!("  Control errors are reported in the GUI; the editor stays open when the port cannot bind");
     println!("  cc --composition-session - PhotoCraft Composition editor session");
@@ -225,6 +240,30 @@ mod control_arguments_tests {
         assert!(default.remoting);
         assert_eq!(default.control_port, 50495);
         assert!(!parse(&["--control", "7985", "--no-control"]).unwrap().remoting);
+    }
+
+    #[test]
+    fn topmost_is_opt_in_and_independent_of_control_and_composition() {
+        for spelling in [vec![], vec!["gui"], vec!["--control"], vec!["--control", "7985"],
+            vec!["--control-port", "7985"], vec!["--remoting"], vec!["--composition-session"],
+            vec!["--no-control"]] {
+            let options = parse(&spelling).expect("valid normal GUI launch");
+            assert!(!options.wants_topmost(), "unexpected topmost window: {spelling:?}");
+            assert!(options.effect_file.is_none());
+        }
+        for spelling in [vec!["--topmost"], vec!["gui", "--always-on-top"],
+            vec!["--control", "7985", "--topmost"], vec!["--composition-session", "--topmost"]] {
+            let options = parse(&spelling).expect("explicit topmost GUI launch");
+            assert!(options.wants_topmost(), "missing topmost window: {spelling:?}");
+        }
+    }
+
+    #[test]
+    fn anicraft_effect_session_keeps_its_window_above_the_editor() {
+        let options = parse(&["--anicraft-effect-file", "effect.json"]).expect("AniCraft session");
+        assert!(options.effect_file.is_some());
+        assert!(!options.topmost, "effect-file topmost is implied without an explicit flag");
+        assert!(options.wants_topmost(), "AniCraft editor must stay above its host");
     }
 
     #[test]

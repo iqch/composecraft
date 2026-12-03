@@ -1,4 +1,4 @@
-use composition_core::{CurveMode, CurveSource, PolyData, ColorMode, Domain, Profile, parse_ofx_controls, BoundaryMode, FitAlign, FitBorderMode, FitMode, Graph, InterpolationMode, MergeFormatSource, MergeOperation, MaskChannel, Node, NodeId, NodeOp, OnscreenControlKind, OnscreenGizmo, OnscreenGizmoLayer, OnscreenGizmoShape};
+use composition_core::{FieldVectorMode, PatternSettings, CurveMode, CurveSource, PolyData, ColorMode, Domain, Profile, parse_ofx_controls, BoundaryMode, FitAlign, FitBorderMode, FitMode, Graph, InterpolationMode, MergeFormatSource, MergeOperation, MaskChannel, Node, NodeId, NodeOp, OnscreenControlKind, OnscreenGizmo, OnscreenGizmoLayer, OnscreenGizmoShape};
 use eframe::egui;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use composecraft_automation::{remoting::RemoteServer, Controller, available_render_workers, display_prepared_viewer, render_preview_snapshot};
@@ -52,8 +52,8 @@ mod python_menu;
 // This is the only menu/palette catalog of built-in nodes that can be created.
 // Plugin discovery is independent, because unavailable OFX plugins are not creatable.
 const CREATE_NODE_TYPES: &[(&str, &str, &str)] = &[
-    ("Read", "read", "Img"), ("ExternalSource", "external_source", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Crop", "crop", "Img"),
-    ("Background", "background", "Draw"), ("Checkerboard", "checkerboard", "Draw"), ("Shape", "shape", "Draw"),
+    ("Read", "read", "Img"), ("ExternalSource", "external_source", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Crop", "crop", "Img"), ("Displace", "displace", "Img"),
+    ("Background", "background", "Draw"), ("Checkerboard", "checkerboard", "Draw"), ("Pattern", "pattern", "Draw"), ("Vector Field", "vector_field", "Draw"), ("Shape", "shape", "Draw"),
     ("Ramp", "ramp", "Draw"), ("PolyCurve", "poly_curve", "Draw"), ("Region", "curve_region", "Draw"),
     ("SDF Meta", "sdf_meta", "Draw"), ("Merge", "merge", "Mrg"),
     ("Grade", "grade", "Clr"), ("ColorCorrect", "color_correct", "Clr"), ("Exposure", "exposure", "Clr"),
@@ -1596,7 +1596,7 @@ impl ComposeCraftApp {
             NodeOp::Over => Some(1),
             NodeOp::PolyCurve { curve_source: CurveSource::Input, .. } => Some(0),
             NodeOp::Shape { options, .. } | NodeOp::Ramp { options, .. } | NodeOp::PolyCurve { options, .. } if options.apply => Some(0),
-            NodeOp::Fit { .. } | NodeOp::Pan { .. } | NodeOp::Crop { .. } | NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Output | NodeOp::Placeholder { .. } => Some(0),
+            NodeOp::Fit { .. } | NodeOp::Pan { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } | NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Output | NodeOp::Placeholder { .. } => Some(0),
             _ => None,
         }};
         if let Some(slot) = slot { if let Some(source) = node.inputs.get(slot).copied().flatten().and_then(|id| graph.node(id)) {
@@ -1672,8 +1672,8 @@ impl ComposeCraftApp {
         match op {
             NodeOp::Read { .. } | NodeOp::ExternalSource | NodeOp::Write { .. } => Color32::from_rgb(99, 93, 71),
             NodeOp::Merge { .. } | NodeOp::Over => Color32::from_rgb(69, 106, 68),
-            NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Pan { .. } | NodeOp::Crop { .. } => Color32::from_rgb(147, 98, 43),
-            NodeOp::Background { .. } | NodeOp::Checkerboard { .. } | NodeOp::Solid { .. } | NodeOp::Fit { .. } | NodeOp::Shape { .. } | NodeOp::Ramp { .. } | NodeOp::PolyCurve { .. } | NodeOp::CurveRegion { .. } | NodeOp::SdfMeta { .. } => Color32::from_rgb(74, 80, 85),
+            NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Pan { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } => Color32::from_rgb(147, 98, 43),
+            NodeOp::Background { .. } | NodeOp::Checkerboard { .. } | NodeOp::Pattern { .. } | NodeOp::VectorField { .. } | NodeOp::Solid { .. } | NodeOp::Fit { .. } | NodeOp::Shape { .. } | NodeOp::Ramp { .. } | NodeOp::PolyCurve { .. } | NodeOp::CurveRegion { .. } | NodeOp::SdfMeta { .. } => Color32::from_rgb(74, 80, 85),
             NodeOp::Viewer | NodeOp::Output => Color32::from_rgb(77, 84, 106),
             NodeOp::Ofx { .. } => Color32::from_rgb(71, 85, 116),
             NodeOp::Container { .. } => Color32::from_rgb(96, 70, 120),
@@ -2709,6 +2709,39 @@ impl ComposeCraftApp {
                     changed |= Self::number_field(ui, (node.id, "fallback-height"), height).then(|| *height = (*height).clamp(1, 32768)).is_some();
                 });
                 ui.weak("Optional raster input 1: the checkerboard is composited over the upstream raster. If disconnected, the fallback size drives the output.");
+            }
+            NodeOp::Pattern { settings } => {
+                changed |= Self::pattern_settings_editor(ui, node.id, settings);
+                ui.weak("Output: scalar mask, R=G=B in [0,1], Alpha=1. Connect to Grade / ColorCorrect Mask input.");
+            }
+            NodeOp::VectorField { settings, mode } => {
+                changed |= Self::pattern_settings_editor(ui, node.id, settings);
+                ui.horizontal(|ui| {
+                    ui.label("Vector Mode");
+                    changed |= Self::enum_dropdown(ui, (node.id, "vector-mode"), mode, &[
+                        ("Independent", FieldVectorMode::Independent), ("Gradient", FieldVectorMode::Gradient), ("Curl", FieldVectorMode::Curl),
+                    ]);
+                });
+                ui.weak("Signed vector: R=X and G=Y in [-1,1], B=0, Alpha=1. Feed Displace input 2.");
+            }
+            NodeOp::Displace { amount, border, interpolation } => {
+                ui.label("Displacement in image pixels");
+                changed |= Self::scalar_parameter_row(ui, node.id, "Strength X", &mut amount[0], -64.0, 64.0, false);
+                changed |= Self::scalar_parameter_row(ui, node.id, "Strength Y", &mut amount[1], -64.0, 64.0, false);
+                for axis in amount.iter_mut() { *axis = (*axis).clamp(-512.0, 512.0); }
+                ui.horizontal(|ui| {
+                    ui.label("Interpolation");
+                    changed |= Self::enum_dropdown(ui, (node.id, "displace-interpolation"), interpolation, &[
+                        ("Nearest", InterpolationMode::NearestPoint), ("Bilinear", InterpolationMode::Bilinear), ("Bicubic", InterpolationMode::Bicubic),
+                    ]);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Border");
+                    changed |= Self::enum_dropdown(ui, (node.id, "displace-border"), border, &[
+                        ("Color", FitBorderMode::Color), ("Clamp", FitBorderMode::Clamp), ("Periodic", FitBorderMode::Periodic),
+                    ]);
+                });
+                ui.weak("Input 1: Source raster. Input 2: signed Vector Field (R=X, G=Y). Without a field, output equals Source.");
             }
             NodeOp::Fit { mode, align, border, bgcolor, interpolation, width, height } => {
                 ui.horizontal(|ui| {
@@ -4605,6 +4638,9 @@ impl ComposeCraftApp {
             NodeOp::Solid { .. } => "Solid",
             NodeOp::Background { .. } => "Background",
             NodeOp::Checkerboard { .. } => "Checkerboard",
+            NodeOp::Pattern { .. } => "Pattern",
+            NodeOp::VectorField { .. } => "Vector Field",
+            NodeOp::Displace { .. } => "Displace",
             NodeOp::Fit { .. } => "Fit",
             NodeOp::ImageInput => "Image Input",
             NodeOp::ExternalSource => "ExternalSource",
@@ -4742,6 +4778,58 @@ impl ComposeCraftApp {
         changed
     }
 
+    /// A single editor for all 25 external Craft Patterns presets. Stores stable
+    /// enum variant IDs, never array indices or palette positions.
+    fn pattern_settings_editor(ui: &mut egui::Ui, id: NodeId, settings: &mut PatternSettings) -> bool {
+        let mut changed = false;
+        let presets = composition_core::available_pattern_presets();
+        let display = presets.iter().find(|(key, name)| key == &settings.pattern || *name == settings.pattern.as_str()).map(|(_, name)| *name).unwrap_or(settings.pattern.as_str()).to_owned();
+        ui.horizontal(|ui| {
+            ui.label("Pattern");
+            egui::ComboBox::from_id_salt((id, "craft-pattern-preset")).selected_text(display).show_ui(ui, |ui| {
+                for (key, label) in &presets {
+                    changed |= ui.selectable_value(&mut settings.pattern, key.clone(), *label).changed();
+                }
+            });
+        });
+        let fractal = matches!(settings.pattern.as_str(), "Fbm" | "FBM" | "Billow" | "Ridged" | "Turbulence" | "Clouds" | "Marble" | "Wood" | "Bark" | "Grunge");
+        ui.horizontal(|ui| {
+            ui.label("Seed");
+            changed |= Self::number_field(ui, (id, "pattern-seed"), &mut settings.seed);
+            ui.label("Octaves");
+            changed |= ui.add_enabled(fractal, egui::Slider::new(&mut settings.octaves, 1..=12).show_value(true)).changed();
+        });
+        changed |= Self::scalar_parameter_row(ui, id, "Frequency", &mut settings.frequency, 0.00001, 0.1, true);
+        ui.add_enabled_ui(fractal, |ui| {
+            changed |= Self::scalar_parameter_row(ui, id, "Lacunarity", &mut settings.lacunarity, 1.0, 4.0, true);
+            changed |= Self::scalar_parameter_row(ui, id, "Gain", &mut settings.gain, 0.0, 0.99, false);
+        });
+        changed |= Self::scalar_parameter_row(ui, id, "Pixel Scale", &mut settings.pixel_scale, 0.01, 4.0, true);
+        changed |= Self::scalar_parameter_row(ui, id, "Time (frames)", &mut settings.time, -64.0, 64.0, false);
+        ui.weak("Time defaults to the graph's $time binding (frames, not seconds); geometric presets may be static.");
+        let mut periodic = settings.period.is_some();
+        if ui.checkbox(&mut periodic, "Periodic X/Y").changed() {
+            settings.period = periodic.then_some([256.0, 256.0]);
+            changed = true;
+        }
+        if let Some(period) = &mut settings.period {
+            ui.horizontal(|ui| {
+                ui.label("Period X");
+                if Self::number_field(ui, (id, "period-x"), &mut period[0]) { period[0] = period[0].clamp(0.000001, 1000000.0); changed = true; }
+                ui.label("Y");
+                if Self::number_field(ui, (id, "period-y"), &mut period[1]) { period[1] = period[1].clamp(0.000001, 1000000.0); changed = true; }
+            });
+            ui.small("Period is in field coordinates, after Pixel Scale.");
+        }
+        ui.horizontal(|ui| {
+            ui.label("Output Size");
+            if Self::number_field(ui, (id, "pattern-width"), &mut settings.width) { settings.width = settings.width.clamp(1, 32768); changed = true; }
+            ui.label("×");
+            if Self::number_field(ui, (id, "pattern-height"), &mut settings.height) { settings.height = settings.height.clamp(1, 32768); changed = true; }
+        });
+        changed
+    }
+
     fn boundary_picker(ui: &mut egui::Ui, id: (NodeId, &'static str), value: &mut BoundaryMode) -> bool {
         Self::enum_dropdown(ui, id, value, &[("Hold", BoundaryMode::Hold), ("Loop", BoundaryMode::Loop), ("Bounce", BoundaryMode::Bounce), ("Black", BoundaryMode::Black), ("Error", BoundaryMode::Error)])
     }
@@ -4754,6 +4842,9 @@ impl ComposeCraftApp {
             "write" => json!({"kind":"write","filename":"render.####.png","first_frame":settings.first_frame,"last_frame":settings.last_frame,"frame_increment":1,"format":composition_core::RasterFormat::rgba32f(Some([1920, 1080])),"force_resolution":true,"roi_rows":16,"delay":0}),
             "background" => json!({"kind":"background","rgba":[0.0,0.0,0.0,1.0],"width":1920,"height":1080}),
             "checkerboard" => json!({"kind":"checkerboard","color_a":[0.85,0.85,0.85,1.0],"color_b":[0.55,0.55,0.55,1.0],"cell_size":64.0,"width":1920,"height":1080}),
+            "pattern" => serde_json::to_value(NodeOp::pattern_default()).expect("pattern defaults"),
+            "vector_field" => serde_json::to_value(NodeOp::vector_field_default()).expect("vector field defaults"),
+            "displace" => serde_json::to_value(NodeOp::displace_default()).expect("displace defaults"),
             "fit" => serde_json::to_value(NodeOp::fit_default()).expect("fit defaults"),
             "merge" => serde_json::to_value(NodeOp::merge_default()).expect("merge defaults"),
             "grade" => serde_json::to_value(NodeOp::grade_default()).expect("grade defaults"),
@@ -4781,7 +4872,7 @@ impl ComposeCraftApp {
             }
             _ => return None,
         };
-        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "fit" => "Fit", "merge" => "Merge", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Ramp", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
+        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "pattern" => "Pattern", "vector_field" => "Vector Field", "displace" => "Displace", "fit" => "Fit", "merge" => "Merge", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Ramp", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
         Some((label, op))
     }
 
@@ -6966,5 +7057,15 @@ mod polycurve_multiblock_gui_tests {
         let json = serde_json::to_value(&layers).unwrap();
         let restored: Vec<composition_core::PolyCurveLayer> = serde_json::from_value(json).unwrap();
         assert_eq!(restored.len() + 1, 3);
+    }
+
+    #[test]
+    fn craft_pattern_nodes_are_available_from_the_one_context_catalog() {
+        for (kind, category) in [("pattern", "Draw"), ("vector_field", "Draw"), ("displace", "Img")] {
+            assert!(CREATE_NODE_TYPES.iter().any(|(_, key, group)| *key == kind && *group == category), "missing builtin {kind}");
+        }
+        let variants = composition_core::available_pattern_presets();
+        assert_eq!(variants.len(), 25);
+        assert!(variants.iter().any(|(key, label)| key == "CellularSecond" && *label == "Cellular F2"));
     }
 }

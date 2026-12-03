@@ -183,3 +183,7 @@ The canonical environment variables are `COMPOSECRAFT_HOME`, `COMPOSECRAFT_ASSET
 
 ### Python menu and Qt window API parity (R12.69, candidate)
 Expose the same public menu methods and PySide window helper names as AniCraft under the `composecraft` module. Keep Python callbacks inside the host GUI thread, separate Python callback references from egui menu rendering via data snapshots, and keep Win32 native Qt event pumping opt-in to avoid reentrant window dispatch. Use `COMPOSECRAFT_ASSETS`/`COMPOSECRAFT_HOME` without legacy `CC_*` aliases. Windows validation required before marking accepted.
+
+## 2026-12-04 — Remove separate node catalog and simplify categories
+
+**Decision:** No separate static Node Catalog window. The graph context menus and Tab search use the same built-in node definitions. Image owns Pan and Merge, Other owns AnimCurve and ExternalSource. There is no empty Merge category. Keep OpenFX Browser for installed plug-in discovery. The old reference-only plug-in inventory is not part of the GUI or compiled application.

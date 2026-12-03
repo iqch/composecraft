@@ -35,11 +35,43 @@ fn _menu_asset_roots() -> Vec<String> {
 const BOOTSTRAP: &str = r#"
 import contextlib as _contextlib
 import code as _code
+import importlib.machinery as _machinery
 import io as _io
 import json as _json
+import os as _os
 import sys as _sys
 import traceback as _traceback
 import composecraft as composecraft
+
+# Keep handles alive: os.add_dll_directory registrations are removed when closed.
+_native_dll_directory_handles = []
+
+def _register_pyside_dll_directories():
+	if _sys.platform != 'win32' or not hasattr(_os, 'add_dll_directory'):
+		return
+	seen = set()
+	for package in ('shiboken6', 'PySide6'):
+		# Locate package folders without importing the native extensions first.
+		spec = _machinery.PathFinder.find_spec(package)
+		if spec is None or spec.submodule_search_locations is None:
+			continue
+		for root in spec.submodule_search_locations:
+			folders = [root]
+			if package == 'PySide6':
+				folders += [_os.path.join(root, 'Qt', 'bin'), _os.path.join(root, 'Qt', 'lib')]
+			for folder in folders:
+				normalized = _os.path.normcase(_os.path.abspath(folder))
+				if normalized in seen or not _os.path.isdir(folder):
+					continue
+				seen.add(normalized)
+				try:
+					_native_dll_directory_handles.append(_os.add_dll_directory(folder))
+				except OSError:
+					# A missing native dependency will still raise the original import error.
+					pass
+	return
+
+_register_pyside_dll_directories()
 
 def _execute(method, params=None):
 	return _json.loads(composecraft._execute_json(method, _json.dumps(params)))
@@ -63,6 +95,10 @@ def _repl(source):
 			try:
 				code = compile(source, '<ComposeCraft Console>', 'eval')
 			except SyntaxError:
+				code = None
+			# Run statements outside the SyntaxError handler, so failed imports
+			# do not inherit a misleading 'eval' parsing exception.
+			if code is None:
 				exec(compile(source, '<ComposeCraft Console>', 'exec'), globals(), globals())
 			else:
 				result = eval(code, globals(), globals())

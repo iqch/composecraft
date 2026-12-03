@@ -48,9 +48,9 @@ All graph nodes now have optional `description` and `color` fields, serialized i
 
 Viewer indices use the first ten Viewer nodes in graph order: `1`–`9`, then `0` for the tenth. The number is painted large inside each Viewer node and its key switches the preview when the pointer is over the Viewer canvas and no text widget is capturing keyboard input.
 
-## Historical external plug-in inventory
+## Node creation categories
 
-The static catalog preserves 572 identifiers from a historical external plug-in inventory, including built-in examples, OpenFX, CImg and G'MIC groups. It is an **inventory**, not proof that any binary plug-in is installed. In the catalog window, entries that map to an existing Rust implementation can be created; the rest are disabled and labeled unsupported. No fake pass-through implementations are used. See `docs/node-catalog.md`.
+The built-in node creation menu uses one set of node definitions in the node context menu, the empty graph context menu and the Tab search. Categories are Image, Draw, Color and Other. Image includes Read, Write, Fit, Crop, Displace, Pan and Merge. Other includes ExternalSource, AnimCurve, Container, Viewer and Output. The previous separate reference plug-in catalog window has been removed. OpenFX Browser independently discovers installed OpenFX plug-ins.
 
 ## Project workflow, inspector, and responsive layout (2026-11-21)
 

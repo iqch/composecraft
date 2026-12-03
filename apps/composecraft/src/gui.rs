@@ -35,9 +35,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-#[path = "node_catalog.rs"]
-mod node_catalog;
-
 #[path = "gui_document.rs"]
 mod gui_document;
 use gui_document::{GuiDocument, NodePorts, Port, Side};
@@ -52,13 +49,13 @@ mod python_menu;
 // This is the only menu/palette catalog of built-in nodes that can be created.
 // Plugin discovery is independent, because unavailable OFX plugins are not creatable.
 const CREATE_NODE_TYPES: &[(&str, &str, &str)] = &[
-    ("Read", "read", "Img"), ("ExternalSource", "external_source", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Crop", "crop", "Img"), ("Displace", "displace", "Img"),
+    ("Read", "read", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Crop", "crop", "Img"), ("Displace", "displace", "Img"), ("Pan", "pan", "Img"), ("Merge", "merge", "Img"),
     ("Background", "background", "Draw"), ("Checkerboard", "checkerboard", "Draw"), ("Pattern", "pattern", "Draw"), ("Vector Field", "vector_field", "Draw"), ("Shape", "shape", "Draw"),
     ("Ramp", "ramp", "Draw"), ("PolyCurve", "poly_curve", "Draw"), ("Region", "curve_region", "Draw"),
-    ("SDF Meta", "sdf_meta", "Draw"), ("Merge", "merge", "Mrg"),
+    ("SDF Meta", "sdf_meta", "Draw"),
     ("Grade", "grade", "Clr"), ("ColorCorrect", "color_correct", "Clr"), ("Exposure", "exposure", "Clr"),
-    ("AnimCurve", "anim_curve", "Clr"), ("Invert", "invert", "Clr"), ("Pan", "pan", "Clr"),
-    ("Container", "container", "Oth"), ("Viewer", "viewer", "Oth"), ("Output", "output", "Oth"),
+    ("Invert", "invert", "Clr"),
+    ("ExternalSource", "external_source", "Oth"), ("AnimCurve", "anim_curve", "Oth"), ("Container", "container", "Oth"), ("Viewer", "viewer", "Oth"), ("Output", "output", "Oth"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -343,8 +340,6 @@ struct ComposeCraftApp {
     shaken_drag: Option<NodeId>,
     spliced_drag: Option<NodeId>,
     splice_hover: Option<SpliceHover>,
-    show_catalog: bool,
-    catalog_query: String,
     thumbnail_textures: HashMap<NodeId, egui::TextureHandle>,
     thumbnail_failures: HashSet<NodeId>,
     inspector_on_left: bool,
@@ -523,8 +518,6 @@ impl ComposeCraftApp {
             shaken_drag: None,
             spliced_drag: None,
             splice_hover: None,
-            show_catalog: false,
-            catalog_query: String::new(),
             thumbnail_textures: HashMap::new(),
             thumbnail_failures: HashSet::new(),
             inspector_on_left: false,
@@ -2170,7 +2163,6 @@ impl ComposeCraftApp {
                 if ui.button(if self.viewer_collapsed { "Show Viewer" } else { "Hide Viewer" }).clicked() { self.viewer_collapsed = !self.viewer_collapsed; self.graph_collapsed = false; self.viewer_height = if self.viewer_collapsed { 0.0 } else { 340.0 }; ui.close(); }
                 if ui.button(if self.graph_collapsed { "Show Node Graph" } else { "Hide Node Graph" }).clicked() { self.graph_collapsed = !self.graph_collapsed; self.viewer_collapsed = false; self.viewer_height = if self.graph_collapsed { 10000.0 } else { 340.0 }; ui.close(); }
                 if self.timeline_pinned && ui.button(if self.timeline_at_top { "Timeline Below Viewer" } else { "Timeline Above Viewer" }).clicked() { self.timeline_at_top = !self.timeline_at_top; ui.close(); }
-                if ui.button("Node Catalog…").clicked() { self.show_catalog = true; ui.close(); }
                 if ui.button("OpenFX Plugins...").clicked() { self.show_ofx = true; ui.close(); }
                 if ui.button("Diagnostics...").clicked() { self.show_diagnostics = true; ui.close(); }
             });
@@ -5263,46 +5255,6 @@ impl ComposeCraftApp {
         if self.show_find_node { self.show_find_node = open; }
     }
 
-    fn node_catalog_dialog(&mut self, ctx: &egui::Context) {
-        if !self.show_catalog { return; }
-        let mut open = self.show_catalog;
-        egui::Window::new("Node Catalog").open(&mut open).default_size([630.0, 520.0]).resizable(true).show(ctx, |ui| {
-            ui.label(format!("{} plugins documented by the reference catalog. Only supported processors can be created.", node_catalog::NODE_CATALOG.len()));
-            ui.text_edit_singleline(&mut self.catalog_query);
-            ui.separator();
-            let query = self.catalog_query.to_lowercase();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let mut count = 0usize;
-                for &(name, plugin_id, family) in node_catalog::NODE_CATALOG {
-                    if !query.is_empty() && !name.to_lowercase().contains(&query) && !plugin_id.to_lowercase().contains(&query) && !family.to_lowercase().contains(&query) { continue; }
-                    count += 1;
-                    let kind = match plugin_id {
-                        "fr.inria.built-in.Read" => Some("read"),
-                        "fr.inria.built-in.Write" => Some("write"),
-                        "fr.inria.built-in.Output" => Some("output"),
-                        "net.sf.openfx.ConstantPlugin" => Some("background"),
-                        "net.sf.openfx.MergePlugin" => Some("merge"),
-                        "net.sf.openfx.GradePlugin" => Some("grade"),
-                        "net.sf.openfx.ColorCorrectPlugin" => Some("color_correct"),
-                        "net.sf.openfx.Invert" => Some("invert"),
-                        _ => None,
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(family).weak().small());
-                        if let Some(kind) = kind {
-                            if ui.button(name).on_hover_text(format!("Create the Rust processor ({plugin_id})")).clicked() { self.add_node_kind(kind); }
-                        } else {
-                            ui.add_enabled(false, egui::Button::new(name)).on_hover_text(format!("{plugin_id}: not implemented in Rust"));
-                        }
-                        ui.label(egui::RichText::new(plugin_id).weak().small());
-                    });
-                }
-                ui.label(format!("{count} matching catalog entries"));
-            });
-        });
-        self.show_catalog = open;
-    }
-
     fn node_search_dialog(&mut self, ctx: &egui::Context) {
         if !self.show_node_search { return; }
         let mut open = self.show_node_search;
@@ -5341,7 +5293,7 @@ impl ComposeCraftApp {
             ui.close();
         }
         ui.separator();
-        for (group, heading) in [("Img", "Image"), ("Draw", "Draw"), ("Mrg", "Merge"), ("Clr", "Color"), ("Oth", "Other")] {
+        for (group, heading) in [("Img", "Image"), ("Draw", "Draw"), ("Clr", "Color"), ("Oth", "Other")] {
             ui.menu_button(heading, |ui| {
                 for &(name, kind, category) in CREATE_NODE_TYPES {
                     if category == group && ui.button(name).clicked() {
@@ -5354,7 +5306,6 @@ impl ComposeCraftApp {
                         ui.close();
                     }
                 }
-                if group == "Oth" && ui.button("Node Catalog...").clicked() { self.show_catalog = true; ui.close(); }
             });
         }
         if !self.ofx_browser.is_empty() {
@@ -5458,7 +5409,7 @@ impl ComposeCraftApp {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, egui::CornerRadius::ZERO, Color32::from_rgb(32, 32, 32));
         let hovered = Self::canvas_owns_pointer(ui, rect);
-        if hovered && !(self.show_console && self.console_floating) && !(self.show_render_queue && self.render_queue_floating) && !self.show_catalog && !self.show_node_search && !self.show_find_node && !self.show_reference && !self.show_rename && self.pending_action.is_none() {
+        if hovered && !(self.show_console && self.console_floating) && !(self.show_render_queue && self.render_queue_floating) && !self.show_node_search && !self.show_find_node && !self.show_reference && !self.show_rename && self.pending_action.is_none() {
             let delta = ui.ctx().input(|input| input.smooth_scroll_delta.y);
             if delta != 0.0 {
                 let factor = (delta * 0.002).exp().clamp(0.7, 1.4);
@@ -5469,7 +5420,7 @@ impl ComposeCraftApp {
             }
         }
         let (middle_down, middle_pressed, middle_delta) = ui.ctx().input(|input| (input.pointer.middle_down(), input.pointer.button_pressed(egui::PointerButton::Middle), input.pointer.delta()));
-        let graph_can_pan = hovered && !(self.show_console && self.console_floating) && !(self.show_render_queue && self.render_queue_floating) && !self.show_catalog && !self.show_node_search && !self.show_find_node && !self.show_reference && !self.show_rename && self.pending_action.is_none();
+        let graph_can_pan = hovered && !(self.show_console && self.console_floating) && !(self.show_render_queue && self.render_queue_floating) && !self.show_node_search && !self.show_find_node && !self.show_reference && !self.show_rename && self.pending_action.is_none();
         self.graph_middle_pan = Self::middle_drag_allowed(self.graph_middle_pan, graph_can_pan, middle_pressed, middle_down);
         if self.graph_middle_pan { self.graph_pan += middle_delta; }
         let step = (30.0 * self.graph_zoom).max(8.0);
@@ -6228,7 +6179,7 @@ impl eframe::App for ComposeCraftApp {
                 self.search_context_target = None;
                 self.show_node_search = true;
             }
-            let graph_active = !self.curve_tab && self.graph_canvas.is_some_and(|canvas| ctx.pointer_hover_pos().is_some_and(|point| Self::pointer_on_layer(canvas, Some(point), egui::LayerId::background(), ctx.layer_id_at(point)))) && !self.show_node_search && !self.show_find_node && !self.show_catalog && !self.show_rename && self.pending_action.is_none();
+            let graph_active = !self.curve_tab && self.graph_canvas.is_some_and(|canvas| ctx.pointer_hover_pos().is_some_and(|point| Self::pointer_on_layer(canvas, Some(point), egui::LayerId::background(), ctx.layer_id_at(point)))) && !self.show_node_search && !self.show_find_node && !self.show_rename && self.pending_action.is_none();
             if graph_active && ctx.input(|input| input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace)) { self.delete_selected(); }
             if graph_active && ctrl && ctx.input(|input| input.key_pressed(egui::Key::C)) { self.copy_selected(&ctx); }
             let pasted = ctx.input(|input| input.events.iter().rev().find_map(|event| if let egui::Event::Paste(text) = event { Some(text.clone()) } else { None }));
@@ -6247,7 +6198,7 @@ impl eframe::App for ComposeCraftApp {
             if ctrl && ctx.input(|input| input.key_pressed(egui::Key::F)) { self.show_find_node = true; }
             if !ctrl && !shift {
                 let graph_pointer = ctx.pointer_hover_pos().filter(|pointer| self.graph_canvas.is_some_and(|canvas| Self::pointer_on_layer(canvas, Some(*pointer), egui::LayerId::background(), ctx.layer_id_at(*pointer))));
-                let overlay_open = self.show_node_search || self.show_find_node || self.show_reference || self.show_rename || self.show_catalog || self.pending_action.is_some() || (self.show_console && self.console_floating) || (self.show_render_queue && self.render_queue_floating);
+                let overlay_open = self.show_node_search || self.show_find_node || self.show_reference || self.show_rename || self.pending_action.is_some() || (self.show_console && self.console_floating) || (self.show_render_queue && self.render_queue_floating);
                 let graph_ready = Self::graph_history_shortcut_enabled(self.graph_canvas, graph_pointer, ctx.input(|input| input.modifiers), ctx.egui_wants_keyboard_input(), overlay_open);
                 if graph_ready {
                     if ctx.input(|input| input.key_pressed(egui::Key::U)) { self.undo(); }
@@ -6418,7 +6369,6 @@ impl eframe::App for ComposeCraftApp {
             else if retry { self.remote_error = None; self.toggle_remoting(); }
         }
         self.node_search_dialog(&ctx);
-        self.node_catalog_dialog(&ctx);
         self.node_find_dialog(&ctx);
         self.rename_dialog(&ctx);
         self.reference_dialog(&ctx);
@@ -6475,14 +6425,22 @@ mod graph_ui_tests {
     }
 
     #[test]
-    fn graph_context_menu_uses_one_complete_builtin_node_catalog() {
+    fn graph_context_menu_has_unique_builtin_node_types_and_expected_groups() {
         let mut kinds = HashSet::new();
         for &(label, kind, category) in CREATE_NODE_TYPES {
             assert!(!label.is_empty() && !kind.is_empty());
-            assert!(["Img", "Draw", "Mrg", "Clr", "Oth"].contains(&category));
+            assert!(["Img", "Draw", "Clr", "Oth"].contains(&category));
             assert!(kinds.insert(kind), "duplicate node type in menu: {kind}");
         }
         assert!(kinds.contains("grade") && kinds.contains("color_correct"));
+        for (kind, expected) in [("pan", "Img"), ("merge", "Img"), ("anim_curve", "Oth"), ("external_source", "Oth")] {
+            let matches: Vec<_> = CREATE_NODE_TYPES.iter().filter(|(_, key, _)| *key == kind).collect();
+            assert_eq!(matches.len(), 1, "expected one menu entry for {kind}");
+            assert_eq!(matches[0].2, expected, "wrong category for {kind}");
+        }
+        for category in ["Img", "Draw", "Clr", "Oth"] {
+            assert!(CREATE_NODE_TYPES.iter().any(|(_, _, group)| *group == category), "empty menu category {category}");
+        }
     }
 
     #[test]

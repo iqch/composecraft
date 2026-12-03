@@ -65,3 +65,27 @@ RGBA uses the same compact color selector as Properties.
 
 These GUI changes require Craft Compositor R15; build ComposeCraft
 after the updated library is published/resolved.
+
+## R95 — Grade/ColorCorrect parameter controls and unified Node Graph menu
+
+Grade and ColorCorrect retain their existing Craft Compositor operations and serialized
+parameter names. ColorCorrect has a dedicated draggable slider next to each exact
+numeric field. Grade shows independently draggable R/G/B values (double-click to
+enter an exact number) and a shared slider per parameter that applies the same
+additive adjustment to every channel, preserving the existing channel differences.
+For Grade Gamma, and for ColorCorrect Gamma and Contrast, the UI does not commit
+nonpositive values. Nonnegative-only slider limits are not imposed on other
+parameters; the slider's displayed range extends to include any finite authored
+HDR or negative value. Mix keeps its 0..1 control.
+
+Node Graph uses a single context-menu builder for right-clicking a node or the
+empty canvas. Both locations show the same creation categories, catalog,
+OpenFX discovery, clipboard, deletion, duplication, framing and Curve JSON
+positions. Only the enabled state and operation target differ. Choosing a
+built-in node from a node context creates it after the clicked node, or replaces
+it while Ctrl is held; from the canvas it creates an unconnected node at the
+clicked position. The search dialog entered through the menu preserves the
+same behavior. The keyboard Tab search retains its independent creation mode.
+
+For source and testing details see
+[2026-12-03-grade-colorcorrect-context-menus-r95.md](progress/2026-12-03-grade-colorcorrect-context-menus-r95.md).

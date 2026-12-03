@@ -1,3 +1,7 @@
+## R95 — more usable Grade/ColorCorrect and consistent Node Graph menus
+
+ComposeCraft GUI now exposes interactive Grade RGB values with linked additive sliders, and ColorCorrect sliders alongside exact fields. The right-click menu on nodes and empty graph space uses one shared category hierarchy and command layout, preserving the clicked-node attach/replace semantics and canvas placement. Changes are UI-only and do not change Craft Compositor's grading algorithms, graph schema or new-node availability. Static source checks and test cases added; Windows GUI/Cargo execution remains pending. See [R95 progress](progress/2026-12-03-grade-colorcorrect-context-menus-r95.md).
+
 ## R12.57 — CORE-R18 parallel rendering, background render server and portable settings
 
 Requires craft-compositor CORE-R18 or a compatible later revision. Update the existing Git dependencies together using the normal ComposeCraft build pipeline; this delta does not vendor the engine or change Cargo manifests.

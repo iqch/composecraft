@@ -404,6 +404,7 @@ struct ComposeCraftApp {
     last_window_title_check: Instant,
     show_node_search: bool,
     search_anchor: Pos2,
+    search_context_target: Option<NodeId>,
     pending_action: Option<PendingAction>,
     loaded_layout_pending: bool,
     exit_authorized: bool,
@@ -442,6 +443,7 @@ struct ComposeCraftApp {
     context_editor_open: bool,
     graph_size: Vec2,
     graph_canvas: Option<Rect>,
+    graph_context_anchor: Option<Pos2>,
     binding_overlay_nodes: HashSet<Option<NodeId>>,
     inspector_drag: Option<SplitDrag>,
     workspace_drag: Option<SplitDrag>,
@@ -581,6 +583,7 @@ impl ComposeCraftApp {
             last_window_title_check: Instant::now(),
             show_node_search: false,
             search_anchor: Pos2::new(160.0, 220.0),
+            search_context_target: None,
             pending_action: None,
             loaded_layout_pending: false,
             exit_authorized: false,
@@ -619,6 +622,7 @@ impl ComposeCraftApp {
             context_editor_open: false,
             graph_size: Vec2::new(800.0, 340.0),
             graph_canvas: None,
+            graph_context_anchor: None,
             binding_overlay_nodes: HashSet::new(),
             inspector_drag: None,
             workspace_drag: None,
@@ -2387,6 +2391,72 @@ impl ComposeCraftApp {
         false
     }
 
+    fn interactive_range(value: f32, low: f32, high: f32, positive: bool) -> std::ops::RangeInclusive<f32> {
+        let padding = (high - low).abs().max(1.0) * 0.1;
+        let minimum = low.min(value - padding).max(if positive { 0.0001 } else { -f32::MAX });
+        let maximum = high.max(value + padding).min(f32::MAX).max(minimum + 0.0001);
+        minimum..=maximum
+    }
+
+    fn scalar_parameter_row(ui: &mut egui::Ui, node: NodeId, label: &str, value: &mut f32, low: f32, high: f32, positive: bool) -> bool {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label(label);
+            let mut typed = *value;
+            if Self::number_field(ui, (node, "color-correct", label), &mut typed) && typed.is_finite() && (!positive || typed > 0.0) {
+                *value = typed;
+                changed = true;
+            }
+            let range = Self::interactive_range(*value, low, high, positive);
+            changed |= ui.add_sized([ui.available_width().max(72.0), 18.0], egui::Slider::new(value, range).show_value(false)).on_hover_text(format!("Drag to change {label}; use the adjacent field to enter an exact value")).changed();
+        });
+        changed
+    }
+
+    fn shift_rgb_preserving_balance(values: &mut [f32; 3], requested_mean: f32, positive: bool) -> bool {
+        let original_mean = values.iter().map(|component| *component / 3.0).sum::<f32>();
+        let mut delta = requested_mean - original_mean;
+        if positive {
+            let smallest = values.iter().copied().fold(f32::INFINITY, f32::min);
+            delta = delta.max(0.0001 - smallest);
+        }
+        if !delta.is_finite() || delta == 0.0 || values.iter().any(|component| !(*component + delta).is_finite()) { return false; }
+        for component in values { *component += delta; }
+        true
+    }
+
+    fn grade_rgb_row(ui: &mut egui::Ui, node: NodeId, label: &str, values: &mut [f32; 3], low: f32, high: f32, positive: bool) -> bool {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label(label);
+            let original_mean = values.iter().map(|component| *component / 3.0).sum::<f32>();
+            let minimum = if positive { original_mean + 0.0001 - values.iter().copied().fold(f32::INFINITY, f32::min) } else { -f32::MAX };
+            let mut master = original_mean;
+            let range = Self::interactive_range(master, low, high, false);
+            let range = (*range.start()).max(minimum)..=*range.end();
+            if ui.add_sized([ui.available_width().max(96.0), 18.0], egui::Slider::new(&mut master, range).show_value(false)).on_hover_text("Drag to shift all R/G/B channels equally, keeping their differences").changed() {
+                changed |= Self::shift_rgb_preserving_balance(values, master, positive);
+            }
+        });
+        ui.horizontal(|ui| {
+            for (index, component) in values.iter_mut().enumerate() {
+                let (name, color) = match index {
+                    0 => ("R", Color32::from_rgb(242, 100, 100)),
+                    1 => ("G", Color32::from_rgb(112, 220, 121)),
+                    _ => ("B", Color32::from_rgb(115, 159, 246)),
+                };
+                ui.label(egui::RichText::new(name).color(color));
+                let mut next = *component;
+                if ui.add_sized([64.0, 20.0], egui::DragValue::new(&mut next).speed(0.01)).on_hover_text(format!("Drag {name} to adjust independently; double-click to type an exact value")).changed()
+                    && next.is_finite() && (!positive || next > 0.0) {
+                    *component = next;
+                    changed = true;
+                }
+            }
+        });
+        changed
+    }
+
     fn ofx_color_channels(value: &Value) -> Option<(Vec<f32>, usize)> {
         let array = value.as_array()?;
         if array.len() != 3 && array.len() != 4 { return None; }
@@ -3098,19 +3168,30 @@ impl ComposeCraftApp {
                 ui.horizontal(|ui| { ui.label("Exposure"); changed |= ui.add(egui::Slider::new(stops, -10.0..=10.0)).changed(); });
             }
             NodeOp::Grade { black_point, white_point, lift, gain, multiply, offset, gamma, clamp_black, clamp_white, mix } => {
-                for (label, rgb) in [("Black Point", black_point), ("White Point", white_point), ("Lift", lift), ("Gain", gain), ("Multiply", multiply), ("Offset", offset), ("Gamma", gamma)] {
-                    ui.horizontal(|ui| {
-                        ui.label(label);
-                        for (index, component) in rgb.iter_mut().enumerate() { changed |= Self::number_field(ui, (node.id, "grade", label, index), component); }
-                    });
+                for (label, rgb, low, high, positive) in [
+                    ("Black Point", black_point, -1.0, 2.0, false),
+                    ("White Point", white_point, -1.0, 4.0, false),
+                    ("Lift", lift, -2.0, 2.0, false),
+                    ("Gain", gain, -2.0, 4.0, false),
+                    ("Multiply", multiply, -2.0, 4.0, false),
+                    ("Offset", offset, -2.0, 2.0, false),
+                    ("Gamma", gamma, 0.01, 4.0, true),
+                ] {
+                    changed |= Self::grade_rgb_row(ui, node.id, label, rgb, low, high, positive);
                 }
                 changed |= ui.checkbox(clamp_black, "Clamp Black").changed();
                 changed |= ui.checkbox(clamp_white, "Clamp White").changed();
                 changed |= ui.add(egui::Slider::new(mix, 0.0..=1.0).text("Mix")).changed();
             }
             NodeOp::ColorCorrect { saturation, contrast, gamma, gain, offset, mix } => {
-                for (label, value) in [("Saturation", saturation), ("Contrast", contrast), ("Gamma", gamma), ("Gain", gain), ("Offset", offset)] {
-                    ui.horizontal(|ui| { ui.label(label); changed |= Self::number_field(ui, (node.id, "color-correct", label), value); });
+                for (label, value, low, high, positive) in [
+                    ("Saturation", saturation, 0.0, 2.0, false),
+                    ("Contrast", contrast, 0.01, 4.0, true),
+                    ("Gamma", gamma, 0.01, 4.0, true),
+                    ("Gain", gain, -2.0, 4.0, false),
+                    ("Offset", offset, -2.0, 2.0, false),
+                ] {
+                    changed |= Self::scalar_parameter_row(ui, node.id, label, value, low, high, positive);
                 }
                 changed |= ui.add(egui::Slider::new(mix, 0.0..=1.0).text("Mix")).changed();
             }
@@ -5058,10 +5139,145 @@ impl ComposeCraftApp {
         egui::Window::new("Create Node   Tab").current_pos(self.search_anchor).open(&mut open).show(ctx, |ui| {
             ui.text_edit_singleline(&mut self.node_search);
             for &(label, kind, _) in CREATE_NODE_TYPES {
-                if label.to_lowercase().contains(&self.node_search.to_lowercase()) && ui.button(label).clicked() { self.add_node_kind_at(kind, Some(self.search_anchor)); self.show_node_search = false; }
+                if label.to_lowercase().contains(&self.node_search.to_lowercase()) && ui.button(label).clicked() {
+                    if let Some(target) = self.search_context_target.take() {
+                        self.create_after_or_replace(target, kind, ui.ctx().input(|input| input.modifiers.ctrl));
+                    } else {
+                        self.add_node_kind_at(kind, Some(self.search_anchor));
+                    }
+                    self.show_node_search = false;
+                }
             }
         });
         if self.show_node_search { self.show_node_search = open; }
+        if !self.show_node_search { self.search_context_target = None; }
+    }
+
+    fn select_graph_menu_target(&mut self, target: Option<NodeId>) {
+        if let Some(id) = target {
+            if !self.selected_nodes.contains(&id) { self.select_only(id); }
+        }
+    }
+
+    fn graph_context_menu(&mut self, ui: &mut egui::Ui, target: Option<&Node>) {
+        let target_id = target.map(|node| node.id);
+        let anchor = self.graph_context_anchor.or_else(|| self.graph_canvas.map(|rect| rect.center()));
+        if let Some(node) = target { ui.label(format!("{} · #{}", node.name, node.id)); }
+        else { ui.label("Node Graph"); }
+        if ui.button("Create Node...     Tab").clicked() {
+            self.search_anchor = anchor.unwrap_or(Pos2::ZERO);
+            self.search_context_target = target_id;
+            self.show_node_search = true;
+            ui.close();
+        }
+        ui.separator();
+        for (group, heading) in [("Img", "Image"), ("Draw", "Draw"), ("Mrg", "Merge"), ("Clr", "Color"), ("Oth", "Other")] {
+            ui.menu_button(heading, |ui| {
+                for &(name, kind, category) in CREATE_NODE_TYPES {
+                    if category == group && ui.button(name).clicked() {
+                        if let Some(id) = target_id {
+                            let replace = ui.ctx().input(|input| input.modifiers.ctrl);
+                            self.create_after_or_replace(id, kind, replace);
+                        } else {
+                            self.add_node_kind_at(kind, anchor);
+                        }
+                        ui.close();
+                    }
+                }
+                if group == "Oth" && ui.button("Node Catalog...").clicked() { self.show_catalog = true; ui.close(); }
+            });
+        }
+        if !self.ofx_browser.is_empty() {
+            let mut chosen = None;
+            ui.menu_button("OpenFX", |ui| { chosen = self.ofx_browser.menu(ui); });
+            if let Some(BrowserAction::Add { identifier, binary }) = chosen {
+                let replace = target_id.is_some() && ui.ctx().input(|input| input.modifiers.ctrl);
+                self.invoke_openfx_at(&identifier, &binary, true, target_id, replace);
+                ui.close();
+            }
+        } else {
+            ui.add_enabled(false, egui::Button::new("OpenFX (scan plugins first)"));
+        }
+        if ui.button("Rescan OpenFX").clicked() { self.rescan_openfx(); ui.close(); }
+        if ui.button("OpenFX Browser...").clicked() { self.show_ofx = true; ui.close(); }
+        ui.separator();
+        let has_selection = target_id.is_some() || !self.selected_nodes.is_empty();
+        if ui.add_enabled(has_selection, egui::Button::new("Copy Selected     Ctrl+C")).clicked() {
+            self.select_graph_menu_target(target_id);
+            self.copy_selected(ui.ctx());
+            ui.close();
+        }
+        if ui.add_enabled(self.node_clipboard.is_some(), egui::Button::new("Paste Nodes       Ctrl+V")).clicked() {
+            self.paste_selected(None, anchor);
+            ui.close();
+        }
+        if ui.add_enabled(has_selection, egui::Button::new("Delete Selected   Delete")).clicked() {
+            self.select_graph_menu_target(target_id);
+            self.delete_selected();
+            ui.close();
+        }
+        if ui.add_enabled(has_selection, egui::Button::new("Duplicate Selected Ctrl+D")).clicked() {
+            self.select_graph_menu_target(target_id);
+            self.duplicate_selected();
+            ui.close();
+        }
+        ui.separator();
+        ui.add_enabled_ui(target.is_some_and(|node| matches!(node.op, NodeOp::PolyCurve { .. })), |ui| {
+            ui.menu_button("Curve JSON", |ui| {
+                if let Some(node) = target {
+                    if ui.button("Import Curve JSON...").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().add_filter("Craft NURBS", &["json"]).pick_file() {
+                            let mut op = node.op.clone();
+                            if let NodeOp::PolyCurve { curve, primary_file_path, primary_file, curve_source, .. } = &mut op {
+                                match Self::load_polycurve_bundle(&path.to_string_lossy()) {
+                                    Ok((imported, file)) => {
+                                        *curve = imported;
+                                        *primary_file = Some(file);
+                                        *primary_file_path = path.to_string_lossy().into_owned();
+                                        *curve_source = CurveSource::Local;
+                                        self.command("graph.set_op", json!({"id":node.id,"op":op}));
+                                    }
+                                    Err(error) => self.status = format!("CurveFile: {error}"),
+                                }
+                            }
+                        }
+                        ui.close();
+                    }
+                    if ui.button("Reset Curve from JSON").clicked() {
+                        let mut op = node.op.clone();
+                        if let NodeOp::PolyCurve { curve, primary_file_path, primary_file, curve_source, .. } = &mut op {
+                            match Self::load_polycurve_bundle(primary_file_path) {
+                                Ok((imported, file)) => {
+                                    *curve = imported;
+                                    *primary_file = Some(file);
+                                    *curve_source = CurveSource::Local;
+                                    self.command("graph.set_op", json!({"id":node.id,"op":op}));
+                                }
+                                Err(error) => self.status = format!("CurveFile: {error}"),
+                            }
+                        }
+                        ui.close();
+                    }
+                    if ui.button("Export Curve JSON...").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().add_filter("Craft NURBS", &["json"]).save_file() {
+                            if let NodeOp::PolyCurve { curve, primary_file, stroke, stroke_width, .. } = &node.op {
+                                match Self::save_polycurve_bundle(&path.to_string_lossy(), curve, primary_file.as_ref(), *stroke, *stroke_width) {
+                                    Ok(()) => self.status = format!("Saved: {}", path.display()),
+                                    Err(error) => self.status = format!("CurveFile: {error}"),
+                                }
+                            }
+                        }
+                        ui.close();
+                    }
+                }
+            });
+        });
+        if ui.button("Frame All         Home").clicked() { self.frame_all_nodes(); ui.close(); }
+        if ui.add_enabled(has_selection, egui::Button::new("Frame Selected    F")).clicked() {
+            self.select_graph_menu_target(target_id);
+            self.frame_nodes();
+            ui.close();
+        }
     }
 
     fn draw_graph(&mut self, ui: &mut egui::Ui) {
@@ -5228,80 +5444,8 @@ impl ComposeCraftApp {
                 }
             }
             let response = ui.interact(box_rect, egui::Id::unique(("graph-node", node.id)), Sense::click_and_drag());
-            response.context_menu(|ui| {
-                ui.label(format!("{} · #{}", node.name, node.id));
-                if matches!(&node.op, NodeOp::PolyCurve { .. }) {
-                    ui.separator();
-                    if ui.button("Import Curve JSON...").clicked() {
-                        if let Some(path) = rfd::FileDialog::new().add_filter("Craft NURBS", &["json"]).pick_file() {
-                            let mut op = node.op.clone();
-                            if let NodeOp::PolyCurve { curve, primary_file_path, primary_file, curve_source, .. } = &mut op {
-                                match Self::load_polycurve_bundle(&path.to_string_lossy()) {
-                                    Ok((imported, file)) => {
-                                        *curve = imported; *primary_file = Some(file); *primary_file_path = path.to_string_lossy().into_owned(); *curve_source = CurveSource::Local;
-                                        self.command("graph.set_op",json!({"id":node.id,"op":op}));
-                                    },
-                                    Err(error) => self.status = format!("CurveFile: {error}"),
-                                }
-                            }
-                        }
-                        ui.close();
-                    }
-                    if ui.button("Reset Curve from JSON").clicked() {
-                        let mut op = node.op.clone();
-                        if let NodeOp::PolyCurve { curve, primary_file_path, primary_file, curve_source, .. } = &mut op {
-                            match Self::load_polycurve_bundle(primary_file_path) {
-                                Ok((imported, file)) => { *curve = imported; *primary_file = Some(file); *curve_source = CurveSource::Local; self.command("graph.set_op",json!({"id":node.id,"op":op})); },
-                                Err(error) => self.status = format!("CurveFile: {error}"),
-                            }
-                        }
-                        ui.close();
-                    }
-                    if ui.button("Export Curve JSON...").clicked() {
-                        if let Some(path) = rfd::FileDialog::new().add_filter("Craft NURBS", &["json"]).save_file() {
-                            if let NodeOp::PolyCurve { curve, primary_file, stroke, stroke_width, .. } = &node.op {
-                                match Self::save_polycurve_bundle(&path.to_string_lossy(), curve, primary_file.as_ref(), *stroke, *stroke_width) {
-                                    Ok(()) => self.status = format!("Saved: {}",path.display()),
-                                    Err(error) => self.status = format!("CurveFile: {error}"),
-                                }
-                            }
-                        }
-                        ui.close();
-                    }
-                }
-                if ui.button("Copy Selected    Ctrl+C").clicked() {
-                    if !self.selected_nodes.contains(&node.id) { self.select_only(node.id); }
-                    self.copy_selected(ui.ctx());
-                    ui.close();
-                }
-                if ui.button("Paste Nodes      Ctrl+V").clicked() { self.paste_selected(None, ui.ctx().pointer_hover_pos()); ui.close(); }
-                if ui.button("Delete Selected  Delete").clicked() {
-                    if !self.selected_nodes.contains(&node.id) { self.select_only(node.id); }
-                    self.delete_selected();
-                    ui.close();
-                }
-                ui.separator();
-                ui.weak("Choose a node to attach below; hold Ctrl to replace this node");
-                ui.separator();
-                for &(label, kind, _) in CREATE_NODE_TYPES {
-                    if ui.button(label).clicked() {
-                        let replace = ui.ctx().input(|input| input.modifiers.ctrl);
-                        self.create_after_or_replace(node.id, kind, replace);
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                if !self.ofx_browser.is_empty() {
-                    let mut chosen = None;
-                    ui.menu_button("OpenFX", |ui| { chosen = self.ofx_browser.menu(ui); });
-                    if let Some(BrowserAction::Add { identifier, binary }) = chosen {
-                        let replace = ui.ctx().input(|input| input.modifiers.ctrl);
-                        self.invoke_openfx_at(&identifier, &binary, true, Some(node.id), replace);
-                        ui.close();
-                    }
-                } else { ui.add_enabled(false, egui::Button::new("OpenFX (scan plugins first)")); }
-                if ui.button("OpenFX Browser...").clicked() { self.show_ofx = true; ui.close(); }
-            });
+            if response.secondary_clicked() { self.graph_context_anchor = ui.ctx().pointer_hover_pos().or(Some(box_rect.center())); }
+            response.context_menu(|ui| self.graph_context_menu(ui, Some(node)));
             if response.double_clicked() && matches!(node.op, NodeOp::AnimCurve { .. }) { self.curve_tab = true; self.console_active = false; self.select_only(node.id); }
             else if response.double_clicked() && matches!(node.op, NodeOp::Container { .. }) { self.enter_container(node.id); }
             else if response.clicked() { self.select_node_with_modifiers(node.id, ui.ctx().input(|input| input.modifiers)); }
@@ -5573,40 +5717,13 @@ impl ComposeCraftApp {
             }
         }
         if background_response.clicked() && self.pending_source.is_none() && self.pending_input.is_none() && self.marquee_start.is_none() { self.clear_selection(); }
-        background_response.context_menu(|ui| {
-            if ui.button("Create Node...     Tab").clicked() {
-                self.search_anchor = ui.ctx().pointer_hover_pos().unwrap_or(rect.center());
-                self.show_node_search = true;
-                ui.close();
+        if background_response.secondary_clicked() {
+            let pointer = ui.ctx().pointer_hover_pos();
+            if !pointer.is_some_and(|point| graph.nodes().iter().enumerate().any(|(index, node)| rect_of(node, self.position(node.id, index)).contains(point))) {
+                self.graph_context_anchor = pointer.or(Some(rect.center()));
             }
-            ui.separator();
-            for (group, heading) in [("Img", "Image"), ("Draw", "Draw"), ("Mrg", "Merge"), ("Clr", "Color"), ("Oth", "Other")] {
-                ui.menu_button(heading, |ui| {
-                    for &(name, kind, category) in CREATE_NODE_TYPES {
-                        if category == group && ui.button(name).clicked() { self.add_node_kind(kind); ui.close(); }
-                    }
-                    if group == "Oth" && ui.button("Node Catalog...").clicked() { self.show_catalog = true; ui.close(); }
-                });
-            }
-            ui.separator();
-            if !self.ofx_browser.is_empty() {
-                let mut chosen = None;
-                ui.menu_button("OpenFX", |ui| { chosen = self.ofx_browser.menu(ui); });
-                if let Some(BrowserAction::Add { identifier, binary }) = chosen {
-                    self.invoke_openfx(&identifier, &binary, true);
-                    ui.close();
-                }
-            } else { ui.add_enabled(false, egui::Button::new("OpenFX (scan plugins first)")); }
-            if ui.button("Rescan OpenFX").clicked() { self.rescan_openfx(); ui.close(); }
-            if ui.button("OpenFX Browser...").clicked() { self.show_ofx = true; ui.close(); }
-            ui.separator();
-            if ui.button("Copy Selected     Ctrl+C").clicked() { self.copy_selected(ui.ctx()); ui.close(); }
-            if ui.button("Paste Nodes       Ctrl+V").clicked() { self.paste_selected(None, ui.ctx().pointer_hover_pos()); ui.close(); }
-            if ui.button("Delete Selected   Delete").clicked() { self.delete_selected(); ui.close(); }
-            if ui.button("Duplicate Selected Ctrl+D").clicked() { self.duplicate_selected(); ui.close(); }
-            if ui.button("Frame All         Home").clicked() { self.frame_all_nodes(); ui.close(); }
-            if ui.button("Frame Selected    F").clicked() { self.frame_nodes(); ui.close(); }
-        });
+        }
+        background_response.context_menu(|ui| self.graph_context_menu(ui, None));
     }
 
     fn python_startup(&mut self) {
@@ -5938,6 +6055,7 @@ impl eframe::App for ComposeCraftApp {
             let ctrl = ctx.input(|input| input.modifiers.ctrl);
             if ctx.input(|input| input.key_pressed(egui::Key::Tab)) {
                 self.search_anchor = ctx.pointer_hover_pos().unwrap_or(Pos2::new(120.0, 160.0));
+                self.search_context_target = None;
                 self.show_node_search = true;
             }
             let graph_active = !self.curve_tab && self.graph_canvas.is_some_and(|canvas| ctx.pointer_hover_pos().is_some_and(|point| Self::pointer_on_layer(canvas, Some(point), egui::LayerId::background(), ctx.layer_id_at(point)))) && !self.show_node_search && !self.show_find_node && !self.show_catalog && !self.show_rename && self.pending_action.is_none();
@@ -6146,6 +6264,38 @@ impl Drop for ComposeCraftApp {
 #[cfg(test)]
 mod graph_ui_tests {
     use super::*;
+
+    #[test]
+    fn grade_rgb_master_shift_preserves_individual_channel_differences() {
+        let mut rgb = [0.4, 1.0, 1.7];
+        assert!(ComposeCraftApp::shift_rgb_preserving_balance(&mut rgb, 2.0, false));
+        assert!((rgb[1] - rgb[0] - 0.6).abs() < 1e-5);
+        assert!((rgb[2] - rgb[1] - 0.7).abs() < 1e-5);
+        let mut gamma = [0.1, 0.5, 1.2];
+        assert!(ComposeCraftApp::shift_rgb_preserving_balance(&mut gamma, -10.0, true));
+        assert!(gamma.iter().all(|value| *value > 0.0));
+    }
+
+    #[test]
+    fn interactive_ranges_include_existing_hdr_and_negative_values() {
+        let range = ComposeCraftApp::interactive_range(16.0, 0.0, 2.0, false);
+        assert!(range.contains(&16.0));
+        let range = ComposeCraftApp::interactive_range(-4.0, -2.0, 2.0, false);
+        assert!(range.contains(&-4.0));
+        let range = ComposeCraftApp::interactive_range(0.125, 0.01, 4.0, true);
+        assert!(*range.start() > 0.0);
+    }
+
+    #[test]
+    fn graph_context_menu_uses_one_complete_builtin_node_catalog() {
+        let mut kinds = HashSet::new();
+        for &(label, kind, category) in CREATE_NODE_TYPES {
+            assert!(!label.is_empty() && !kind.is_empty());
+            assert!(["Img", "Draw", "Mrg", "Clr", "Oth"].contains(&category));
+            assert!(kinds.insert(kind), "duplicate node type in menu: {kind}");
+        }
+        assert!(kinds.contains("grade") && kinds.contains("color_correct"));
+    }
 
     #[test]
     fn numbered_viewer_shortcuts_skip_nonviewer_nodes_and_preserve_order() {

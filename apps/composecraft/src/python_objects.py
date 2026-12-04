@@ -128,6 +128,60 @@ class Document:
 		return
 
 	@property
+	def metadata(self):
+		value = self._snapshot['metadata']
+		return _copy.deepcopy({} if value is None else value)
+		return
+
+	@property
+	def user_metadata(self):
+		return self.metadata
+		return
+
+	def get_metadata(self, key=None, default=None):
+		values = self.metadata
+		return values if key is None else values.get(str(key), default)
+		return
+
+	def set_metadata(self, value):
+		if self._scope:
+			raise ValueError('Document metadata belongs to the root document')
+		composecraft.set_metadata(value)
+		self.refresh()
+		return
+
+	def update_metadata(self, values):
+		if self._scope:
+			raise ValueError('Document metadata belongs to the root document')
+		if not isinstance(values, dict):
+			raise TypeError('metadata must be a dict')
+		composecraft.update_metadata(values)
+		self.refresh()
+		return
+
+	def set_metadata_value(self, key, value):
+		if self._scope:
+			raise ValueError('Document metadata belongs to the root document')
+		composecraft.metadata(str(key), value)
+		self.refresh()
+		return
+
+	def delete_metadata(self, key):
+		if self._scope:
+			raise ValueError('Document metadata belongs to the root document')
+		removed = composecraft.delete_metadata(key)
+		self.refresh()
+		return removed
+		return
+
+	def clear_metadata(self):
+		if self._scope:
+			raise ValueError('Document metadata belongs to the root document')
+		composecraft.clear_metadata()
+		self.refresh()
+		return
+
+	@property
 	def nodes(self):
 		return [Node(self, entry, self.revision) for entry in self._snapshot['nodes']]
 		return

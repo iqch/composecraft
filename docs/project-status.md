@@ -1,3 +1,7 @@
+## 2026-12-04 — ComposeCraft R103 document metadata (prepared)
+
+In-process Python document metadata now follows AniCraft's `get_metadata()`, `set_metadata(value)`, and `update_metadata(dict)` contract and persists in project JSON as `user_metadata`. The Controller owns the data and exposes the same commands to GUI/Python/headless clients; undo/redo, dirty tracking and document snapshots cover it. It is not a rendering input and does not invalidate raster caches. Rust/Cargo and Windows GUI validation are pending; see `docs/progress/2026-12-04-composecraft-r103-document-metadata.md`.
+
 ## R95 — more usable Grade/ColorCorrect and consistent Node Graph menus
 
 ComposeCraft GUI now exposes interactive Grade RGB values with linked additive sliders, and ColorCorrect sliders alongside exact fields. The right-click menu on nodes and empty graph space uses one shared category hierarchy and command layout, preserving the clicked-node attach/replace semantics and canvas placement. Changes are UI-only and do not change Craft Compositor's grading algorithms, graph schema or new-node availability. Static source checks and test cases added; Windows GUI/Cargo execution remains pending. See [R95 progress](progress/2026-12-03-grade-colorcorrect-context-menus-r95.md).

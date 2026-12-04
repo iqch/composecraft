@@ -107,9 +107,30 @@ def _execute(method, params=None):
 
 def _metadata(key, value=Ellipsis):
 	if value is Ellipsis:
-		return composecraft._metadata.get(str(key))
-	composecraft._metadata[str(key)] = value
-	return value
+		return _execute('project.metadata.get', {'key': str(key)})
+	return _execute('project.metadata.set', {'key': str(key), 'value': value})
+
+def _get_metadata():
+	return _execute('project.metadata.get')
+
+def _set_metadata(value):
+	serialized = _json.dumps(value, allow_nan=False)
+	return _json.loads(composecraft._execute_json('project.metadata.replace', serialized))
+	return
+
+def _update_metadata(values):
+	data = _get_metadata()
+	if not isinstance(data, dict) or not isinstance(values, dict):
+		raise TypeError('Metadata update requires dictionaries')
+	data.update(values)
+	return _set_metadata(data)
+	return
+
+def _delete_metadata(key):
+	return _execute('project.metadata.delete', {'key': str(key)})['removed']
+
+def _clear_metadata():
+	return _execute('project.metadata.clear')['removed']
 
 def _menu(label, callback):
 	if not callable(callback) and not isinstance(callback, str):
@@ -160,9 +181,13 @@ def _call_menu_callback(callback):
 
 composecraft.execute = _execute
 composecraft.metadata = _metadata
+composecraft.get_metadata = _get_metadata
+composecraft.set_metadata = _set_metadata
+composecraft.update_metadata = _update_metadata
+composecraft.delete_metadata = _delete_metadata
+composecraft.clear_metadata = _clear_metadata
 composecraft.menu = _menu
 composecraft._menu_items = []
-composecraft._metadata = {}
 composecraft._repl = _repl
 composecraft._console_push = _console_push
 composecraft._console_reset = _console_reset

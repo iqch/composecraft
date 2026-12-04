@@ -11,6 +11,7 @@ pub fn call(controller: &mut Controller, method: &str, params: &Value) -> Result
                 "scope": scope,
                 "graph_version": graph.version,
                 "settings": controller.settings(),
+                "metadata": controller.metadata(),
                 "nodes": graph.nodes(),
             }))
         },

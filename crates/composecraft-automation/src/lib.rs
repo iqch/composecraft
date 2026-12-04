@@ -69,6 +69,7 @@ struct DocumentSnapshot {
     graph: Graph,
     settings: ProjectSettings,
     ui_state: Value,
+    metadata: Value,
 }
 
 struct PreviewTask {
@@ -107,6 +108,7 @@ pub struct Controller {
     graph: Graph,
     settings: ProjectSettings,
     ui_state: Value,
+    metadata: Value,
     queue: Arc<Mutex<RenderQueue>>,
     revision: u64,
     render_revision: u64,
@@ -133,9 +135,10 @@ impl Default for Controller {
         let graph = Graph::new();
         let settings = ProjectSettings::default();
         let ui_state = json!({});
-        let saved_fingerprint = serde_json::to_string(&json!({ "graph": graph, "settings": settings, "ui": ui_state })).unwrap_or_default();
-        let saved_content_fingerprint = serde_json::to_string(&json!({ "graph": graph, "settings": settings })).unwrap_or_default();
-        Self { graph, settings, ui_state, queue: Arc::new(Mutex::new(RenderQueue::default())), revision: 0, render_revision: 0, undo_stack: Vec::new(), redo_stack: Vec::new(), last_history_action: None, last_history_time: None, saved_fingerprint, saved_content_fingerprint, clean_new_scene_content: None, composition_nodes: None, write_preview: Arc::new(Mutex::new(None)), preview_revision: Arc::new(AtomicU64::new(0)), writer_render_gate: Arc::new(Mutex::new(())), render_workers: default_render_workers(), tweaks: Vec::new(), tweak_generation: 0, tweak_operation: "clear".into(), tweak_last_event: Vec::new() }
+        let metadata = Value::Null;
+        let saved_fingerprint = serde_json::to_string(&json!({ "graph": graph, "settings": settings, "ui": ui_state, "metadata": metadata })).unwrap_or_default();
+        let saved_content_fingerprint = serde_json::to_string(&json!({ "graph": graph, "settings": settings, "metadata": metadata })).unwrap_or_default();
+        Self { graph, settings, ui_state, metadata, queue: Arc::new(Mutex::new(RenderQueue::default())), revision: 0, render_revision: 0, undo_stack: Vec::new(), redo_stack: Vec::new(), last_history_action: None, last_history_time: None, saved_fingerprint, saved_content_fingerprint, clean_new_scene_content: None, composition_nodes: None, write_preview: Arc::new(Mutex::new(None)), preview_revision: Arc::new(AtomicU64::new(0)), writer_render_gate: Arc::new(Mutex::new(())), render_workers: default_render_workers(), tweaks: Vec::new(), tweak_generation: 0, tweak_operation: "clear".into(), tweak_last_event: Vec::new() }
     }
 }
 
@@ -328,11 +331,15 @@ impl Controller {
     }
 
     fn fingerprint(&self) -> String {
-        serde_json::to_string(&json!({ "graph": self.graph, "settings": self.settings, "ui": self.ui_state })).unwrap_or_default()
+        serde_json::to_string(&json!({ "graph": self.graph, "settings": self.settings, "ui": self.ui_state, "metadata": self.metadata })).unwrap_or_default()
     }
 
     fn content_fingerprint(&self) -> String {
-        serde_json::to_string(&json!({ "graph": self.graph, "settings": self.settings })).unwrap_or_default()
+        serde_json::to_string(&json!({ "graph": self.graph, "settings": self.settings, "metadata": self.metadata })).unwrap_or_default()
+    }
+
+    pub fn metadata(&self) -> &Value {
+        &self.metadata
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -343,6 +350,7 @@ impl Controller {
     }
 
     pub fn is_pristine_empty_scene(&self) -> bool {
+        if !self.metadata.is_null() { return false; }
         let [node] = self.graph.nodes() else { return false; };
         let default_settings = ProjectSettings::default();
         matches!(&node.op, NodeOp::Viewer)
@@ -404,6 +412,7 @@ impl Controller {
         self.graph = graph;
         self.composition_nodes = Some((reader, writer));
         self.ui_state = json!({});
+        self.metadata = Value::Null;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.revision = self.revision.wrapping_add(1);
@@ -645,13 +654,14 @@ impl Controller {
     }
 
     fn document_snapshot(&self) -> DocumentSnapshot {
-        DocumentSnapshot { graph: self.graph.clone(), settings: self.settings.clone(), ui_state: self.ui_state.clone() }
+        DocumentSnapshot { graph: self.graph.clone(), settings: self.settings.clone(), ui_state: self.ui_state.clone(), metadata: self.metadata.clone() }
     }
 
     fn restore_snapshot(&mut self, snapshot: DocumentSnapshot) {
         self.graph = snapshot.graph;
         self.settings = snapshot.settings;
         self.ui_state = snapshot.ui_state;
+        self.metadata = snapshot.metadata;
         let preview_is_stale = self.write_preview.lock().ok().and_then(|active| active.as_ref().map(|preview| preview.dependency_key != self.output_dependency_key(preview.writer))).unwrap_or(false);
         if preview_is_stale { self.cancel_writer_preview(); }
         self.revision = self.revision.wrapping_add(1);
@@ -707,14 +717,14 @@ impl Controller {
             return Ok(json!({ "ok": true }));
         }
         let track_ui = method == "project.ui.set" && self.ui_state.as_object().is_some_and(|fields| !fields.is_empty());
-        let mutating = matches!(method, "graph.scope.execute" | "project.new" | "project.load" | "project.configure" | "project.reference.import" | "project.reference.refresh" | "ofx.add" | "ofx.parameter.set" | "node.parameter.set" | "node.keyframe.set" | "preset.apply" | "tweak.commit") || track_ui || method.starts_with("graph.") && method != "graph.export";
+        let mutating = matches!(method, "project.metadata.set" | "project.metadata.delete" | "project.metadata.clear" | "project.metadata.replace" | "project.metadata.update" | "graph.scope.execute" | "project.new" | "project.load" | "project.configure" | "project.reference.import" | "project.reference.refresh" | "ofx.add" | "ofx.parameter.set" | "node.parameter.set" | "node.keyframe.set" | "preset.apply" | "tweak.commit") || track_ui || method.starts_with("graph.") && method != "graph.export";
         if method == "project.ui.set" && params == &self.ui_state { return Ok(json!({ "ok": true })); }
         let before = mutating.then(|| self.document_snapshot());
         let render_before_command = self.render_revision;
         let result = self.execute_inner(method, params);
         if result.is_ok() {
             if let Some(previous) = before {
-                let changed = serde_json::to_value(&previous.graph).ok() != serde_json::to_value(&self.graph).ok() || serde_json::to_value(&previous.settings).ok() != serde_json::to_value(&self.settings).ok() || previous.ui_state != self.ui_state;
+                let changed = serde_json::to_value(&previous.graph).ok() != serde_json::to_value(&self.graph).ok() || serde_json::to_value(&previous.settings).ok() != serde_json::to_value(&self.settings).ok() || previous.ui_state != self.ui_state || previous.metadata != self.metadata;
                 if changed {
                     let now = Instant::now();
                     let history_key = if matches!(method, "graph.rename" | "graph.style" | "graph.set_op") { format!("{method}:{}", params.get("id").and_then(Value::as_u64).unwrap_or_default()) } else { method.to_owned() };
@@ -744,7 +754,7 @@ impl Controller {
                     self.last_history_action = Some(history_key);
                     self.last_history_time = Some(now);
                     self.revision = self.revision.wrapping_add(1);
-                    if !layout_only && (!matches!(method, "project.ui.set" | "graph.rename" | "graph.style") || method == "graph.rename" && self.graph.has_bindings()) {
+                    if !layout_only && (!matches!(method, "project.ui.set" | "project.metadata.set" | "project.metadata.delete" | "project.metadata.clear" | "project.metadata.replace" | "project.metadata.update" | "graph.rename" | "graph.style") || method == "graph.rename" && self.graph.has_bindings()) {
                         self.render_revision = self.render_revision.wrapping_add(1);
                     }
                 }
@@ -800,7 +810,7 @@ impl Controller {
                 Ok(json!({ "ok": true, "inputs": inputs, "outputs": outputs }))
             }
             "engine.commands" => Ok(json!({ "commands": [
-                "engine.commands", "engine.execute", "object.document", "object.node", "object.node.set", "document.inspect", "project.settings", "project.configure", "project.new", "project.save", "project.load", "project.undo", "project.redo", "project.history", "project.is_dirty", "project.reference.import", "project.reference.refresh",
+                "engine.commands", "engine.execute", "object.document", "object.node", "object.node.set", "document.inspect", "project.settings", "project.configure", "project.new", "project.save", "project.load", "project.metadata.get", "project.metadata.set", "project.metadata.delete", "project.metadata.clear", "project.metadata.replace", "project.metadata.update", "project.undo", "project.redo", "project.history", "project.is_dirty", "project.reference.import", "project.reference.refresh",
                 "tweak.preview", "tweak.export", "tweak.clear", "tweak.commit", "graph.context.set", "graph.binding.set", "graph.curve.keys.set", "graph.scope.snapshot", "graph.scope.execute", "graph.container.resize", "graph.reset", "graph.demo", "graph.add", "graph.add_after", "graph.remove", "graph.remove_many", "graph.paste", "graph.set_op", "graph.rename",
                 "ofx.scan", "ofx.describe", "ofx.add", "ofx.parameter.set", "node.parameter.set", "node.keyframe.set", "preset.list", "preset.suggest", "preset.save", "preset.apply", "graph.connect", "graph.disconnect", "graph.splice", "graph.insert_after", "graph.detach", "graph.style", "graph.bypass", "graph.duplicate", "graph.replace", "graph.outputs.set", "graph.export", "graph.import", "project.ui.get", "project.ui.set",
                 "render.pixel", "render.inspect", "render.enqueue", "render.jobs", "render.start", "render.execute", "render.remove", "render.retry", "render.pause", "render.resume", "render.clear_completed"
@@ -810,7 +820,48 @@ impl Controller {
                 if command == "engine.execute" { return Err("recursive engine.execute is not supported".into()); }
                 self.execute(command, params.get("params").unwrap_or(&Value::Null))
             }
-            "document.inspect" => Ok(json!({ "graph_version": self.graph.version, "node_count": self.graph.nodes().len(), "nodes": self.graph.nodes(), "settings": self.settings })),
+            "document.inspect" => Ok(json!({ "graph_version": self.graph.version, "node_count": self.graph.nodes().len(), "nodes": self.graph.nodes(), "settings": self.settings, "metadata": self.metadata })),
+            "project.metadata.get" => {
+                if let Some(key) = params.get("key").and_then(Value::as_str) {
+                    Ok(self.metadata.get(key).cloned().unwrap_or(Value::Null))
+                } else if params.is_null() || params.as_object().is_some_and(|value| value.is_empty()) {
+                    Ok(if self.metadata.is_null() { json!({}) } else { self.metadata.clone() })
+                } else { Err("metadata get requires a string key or no parameters".into()) }
+            }
+            "project.metadata.set" => {
+                let key = string_param(params, "key")?;
+                let value = params.get("value").cloned().ok_or("metadata value is required")?;
+                let mut metadata = if self.metadata.is_null() { json!({}) } else { self.metadata.clone() };
+                let entries = metadata.as_object_mut().ok_or("metadata must be a JSON object for keyed updates")?;
+                entries.insert(key.to_owned(), value.clone());
+                if metadata.to_string().len() > 8 * 1024 * 1024 { return Err("Metadata too large".into()); }
+                self.metadata = metadata;
+                Ok(value)
+            }
+            "project.metadata.delete" => {
+                let key = string_param(params, "key")?;
+                let entries = self.metadata.as_object_mut();
+                Ok(json!({"removed": entries.is_some_and(|entries| entries.remove(key).is_some())}))
+            }
+            "project.metadata.clear" => {
+                let removed = self.metadata.as_object().map_or(0, |entries| entries.len());
+                self.metadata = Value::Null;
+                Ok(json!({"removed": removed}))
+            }
+            "project.metadata.replace" => {
+                if params.to_string().len() > 8 * 1024 * 1024 { return Err("Metadata too large".into()); }
+                self.metadata = params.clone();
+                Ok(if self.metadata.is_null() { json!({}) } else { self.metadata.clone() })
+            }
+            "project.metadata.update" => {
+                let values = params.as_object().ok_or("Metadata update requires dictionaries")?;
+                let mut metadata = if self.metadata.is_null() { json!({}) } else { self.metadata.clone() };
+                let entries = metadata.as_object_mut().ok_or("Metadata update requires dictionaries")?;
+                entries.extend(values.iter().map(|(key, value)| (key.clone(), value.clone())));
+                if metadata.to_string().len() > 8 * 1024 * 1024 { return Err("Metadata too large".into()); }
+                self.metadata = metadata;
+                Ok(self.metadata.clone())
+            }
             "project.settings" => Ok(json!(self.settings)),
             "project.configure" => {
                 let settings: ProjectSettings = serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
@@ -822,12 +873,13 @@ impl Controller {
                 self.graph = Graph::new();
                 self.settings = ProjectSettings::default();
                 self.ui_state = json!({});
+                self.metadata = Value::Null;
                 let viewer = self.graph.add(NodeOp::Viewer, "Viewer").map_err(|e| e.to_string())?;
                 Ok(json!({ "viewer": viewer }))
             }
             "project.save" => {
                 let path = string_param(params, "path")?;
-                let document = json!({ "version": 1, "settings": self.settings, "graph": self.graph, "ui": self.ui_state });
+                let document = json!({ "version": 1, "settings": self.settings, "graph": self.graph, "ui": self.ui_state, "user_metadata": self.metadata });
                 fs::write(path, serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?).map_err(|e| format!("cannot write {path}: {e}"))?;
                 Ok(json!({ "path": path }))
             }
@@ -836,11 +888,13 @@ impl Controller {
                 let document: Value = serde_json::from_slice(&fs::read(path).map_err(|e| format!("cannot open {path}: {e}"))?).map_err(|e| e.to_string())?;
                 let settings: ProjectSettings = serde_json::from_value(document.get("settings").cloned().ok_or("missing settings")?).map_err(|e| e.to_string())?;
                 let graph: Graph = serde_json::from_value(document.get("graph").cloned().ok_or("missing graph")?).map_err(|e| e.to_string())?;
+                let metadata = document.get("user_metadata").cloned().unwrap_or(Value::Null);
                 settings.validate()?;
                 graph.validate().map_err(|e| e.to_string())?;
                 self.graph = graph;
                 self.settings = settings;
                 self.ui_state = document.get("ui").cloned().unwrap_or_else(|| json!({}));
+                self.metadata = metadata;
                 let missing = self.refresh_references()?;
                 Ok(json!({ "path": path, "node_count": self.graph.nodes().len(), "missing_references": missing }))
             }
@@ -2017,5 +2071,83 @@ mod container_automation_tests {
         let graph = controller.scoped_graph(&[id]).unwrap();
         assert_eq!(graph.nodes().iter().filter(|node| matches!(node.op, NodeOp::ContainerOutput { .. })).count(),2);
         controller.graph().validate().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod document_metadata_parity_tests {
+    use super::*;
+
+    #[test]
+    fn metadata_uses_anicraft_document_contract_and_undo() {
+        let mut project = Controller::new();
+        project.execute("project.new", &Value::Null).unwrap();
+        assert_eq!(project.execute("project.metadata.get", &Value::Null).unwrap(), json!({}));
+        assert_eq!(project.execute("project.metadata.get", &json!({})).unwrap(), json!({}));
+        assert!(project.execute("project.metadata.get", &json!([])).is_err());
+        assert!(!project.is_dirty());
+        let before_render = project.render_revision;
+        let before_revision = project.revision();
+        let data = json!({"_scriptCheckpoints": {"vision": {"completed": 2}}, "session": "abc"});
+        assert_eq!(project.execute("project.metadata.replace", &data).unwrap(), data);
+        assert!(project.revision() > before_revision);
+        assert_eq!(project.render_revision, before_render);
+        assert!(project.is_dirty());
+        assert_eq!(project.execute("project.metadata.get", &Value::Null).unwrap(), data);
+        assert_eq!(project.execute("object.document", &json!({})).unwrap()["metadata"], data);
+        project.execute("project.undo", &Value::Null).unwrap();
+        assert_eq!(project.execute("project.metadata.get", &Value::Null).unwrap(), json!({}));
+        project.execute("project.redo", &Value::Null).unwrap();
+        assert_eq!(project.execute("project.metadata.get", &Value::Null).unwrap(), data);
+    }
+
+    #[test]
+    fn metadata_is_persisted_in_document_and_not_shared_with_other_documents() {
+        let path = std::env::temp_dir().join(format!("composecraft-metadata-{}.json", std::process::id()));
+        let mut original = Controller::new();
+        original.execute("project.new", &Value::Null).unwrap();
+        original.execute("project.metadata.replace", &json!({"vision": {"tasks": [1, "ok"]}})).unwrap();
+        original.execute("project.save", &json!({"path": path})).unwrap();
+        assert!(!original.is_dirty());
+        let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file["user_metadata"], json!({"vision": {"tasks": [1, "ok"]}}));
+        let mut second = Controller::new();
+        assert_eq!(second.execute("project.metadata.get", &Value::Null).unwrap(), json!({}));
+        second.execute("project.load", &json!({"path": path})).unwrap();
+        assert_eq!(second.execute("project.metadata.get", &Value::Null).unwrap(), file["user_metadata"]);
+        assert!(!second.is_dirty());
+        second.execute("project.metadata.set", &json!({"key":"author","value":"editor"})).unwrap();
+        assert!(second.is_dirty());
+        assert_eq!(original.execute("project.metadata.get", &json!({"key":"author"})).unwrap(), Value::Null);
+        second.execute("project.new", &Value::Null).unwrap();
+        assert_eq!(second.execute("project.metadata.get", &Value::Null).unwrap(), json!({}));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn metadata_allows_json_values_but_requires_objects_for_keyed_edits() {
+        let mut project = Controller::new();
+        assert_eq!(project.execute("project.metadata.replace", &json!([1, 2])).unwrap(), json!([1, 2]));
+        assert!(project.execute("project.metadata.update", &json!({"x":1})).is_err());
+        assert!(project.execute("project.metadata.set", &json!({"key":"x","value":1})).is_err());
+        assert_eq!(project.execute("project.metadata.get", &Value::Null).unwrap(), json!([1, 2]));
+        assert_eq!(project.execute("project.metadata.replace", &Value::Null).unwrap(), json!({}));
+        assert_eq!(project.execute("project.metadata.update", &json!({"x":1})).unwrap(), json!({"x":1}));
+        assert_eq!(project.execute("project.metadata.delete", &json!({"key":"x"})).unwrap()["removed"], true);
+        assert_eq!(project.execute("project.metadata.get", &Value::Null).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn older_document_without_user_metadata_opens_with_empty_metadata() {
+        let path = std::env::temp_dir().join(format!("composecraft-metadata-legacy-{}.json", std::process::id()));
+        let mut project = Controller::new();
+        project.execute("project.save", &json!({"path": path})).unwrap();
+        let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        doc.as_object_mut().unwrap().remove("user_metadata");
+        fs::write(&path, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+        let mut opened = Controller::new();
+        opened.execute("project.load", &json!({"path": path})).unwrap();
+        assert_eq!(opened.execute("project.metadata.get", &Value::Null).unwrap(), json!({}));
+        fs::remove_file(path).unwrap();
     }
 }

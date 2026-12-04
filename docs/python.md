@@ -4,7 +4,34 @@ ComposeCraft embeds CPython through PyO3 0.27.2 and targets Python 3.14 on Windo
 
 ## Host API
 
-The in-process `composecraft` Python module provides `execute`, `metadata` and `menu`. Graph and render mutations go through `composecraft-automation::Controller`, shared with GUI, headless and restricted remoting. The same persistent Python namespace is used for console input, `userSetup.py` and application menus. The historical `composecraft._repl` helper remains for script execution and menus.
+The in-process `composecraft` Python module provides `execute`, `get_metadata`, `set_metadata`, `update_metadata`, `metadata`, and `menu`. Graph and render mutations go through `composecraft-automation::Controller`, shared with GUI, headless and restricted remoting. The same persistent Python namespace is used for console input, `userSetup.py` and application menus. The historical `composecraft._repl` helper remains for script execution and menus.
+
+## Document metadata API — AniCraft compatibility
+
+ComposeCraft stores script metadata **in the active document**, not in the Python module. The data is persisted as the top-level `user_metadata` JSON value in a saved ComposeCraft project. Documents without that field read as empty metadata. A new document starts with empty metadata. Metadata edits participate in Undo/Redo, increase the document revision, and mark the document as modified without triggering a new raster render.
+
+The following functions follow the AniCraft document-metadata contract (replace `anicraft` with `composecraft` in shared scripts):
+
+| Python API | Behavior |
+| --- | --- |
+| `composecraft.get_metadata()` | Return the document metadata; an empty/null document returns a new `{}` dictionary |
+| `composecraft.set_metadata(value)` | Replace the **whole** document metadata with a JSON-serializable value, return its stored value (or `{}` for `None`) |
+| `composecraft.update_metadata(values)` | Shallow-merge a dictionary into document metadata; both the existing value and the supplied update must be dictionaries; return the updated dictionary |
+
+`composecraft.document().metadata`, `.user_metadata` and `.get_metadata(key=None, default=None)` expose document snapshot values; use `.refresh()` after edits performed through another handle. `Document.set_metadata(value)` and `.update_metadata(values)` write to the root document through the same command registry. For convenience, ComposeCraft also supports `composecraft.metadata(key)` / `.metadata(key, value)`, `.delete_metadata(key)` and `.clear_metadata()`. Keyed operations require object metadata; they do not modify a non-object value silently.
+
+Example shared between AniCraft and ComposeCraft, using the appropriate module alias:
+
+```python
+import composecraft as cc
+state = cc.get_metadata()
+state.setdefault('vision', {})['status'] = 'ready'
+cc.set_metadata(state)
+print(cc.document().get_metadata('vision'))
+cc.update_metadata({'revision_label': 'R103'})
+```
+
+A returned dictionary is a detached JSON value: changing it in place **does not save** anything until `set_metadata` or `update_metadata` is called. Python values must be JSON-serializable; metadata payloads are limited to 8 MiB. Metadata is not a node-level parameter and does not require modifying Craft Compositor.
 
 ## Menu and PySide6 API parity with AniCraft
 

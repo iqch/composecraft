@@ -45,33 +45,62 @@ import composecraft as composecraft
 
 # Keep handles alive: os.add_dll_directory registrations are removed when closed.
 _native_dll_directory_handles = []
+_native_dll_modules = []
+_native_dll_diagnostics = {'directories': [], 'python3_dll': None, 'errors': []}
 
 def _register_pyside_dll_directories():
 	if _sys.platform != 'win32' or not hasattr(_os, 'add_dll_directory'):
 		return
 	seen = set()
+	python_roots = [getattr(_sys, 'base_prefix', ''), getattr(_sys, 'prefix', '')]
+	for entry in _sys.path:
+		if not entry:
+			continue
+		entry = _os.path.normpath(entry)
+		name = _os.path.basename(entry).lower()
+		if name in ('lib', 'dlls'):
+			python_roots.append(_os.path.dirname(entry))
+		elif name == 'site-packages' and _os.path.basename(_os.path.dirname(entry)).lower() == 'lib':
+			python_roots.append(_os.path.dirname(_os.path.dirname(entry)))
+	folders = []
+	for root in python_roots:
+		if root:
+			folders.extend((root, _os.path.join(root, 'DLLs')))
 	for package in ('shiboken6', 'PySide6'):
-		# Locate package folders without importing the native extensions first.
 		spec = _machinery.PathFinder.find_spec(package)
 		if spec is None or spec.submodule_search_locations is None:
 			continue
 		for root in spec.submodule_search_locations:
-			folders = [root]
+			folders.append(root)
 			if package == 'PySide6':
-				folders += [_os.path.join(root, 'Qt', 'bin'), _os.path.join(root, 'Qt', 'lib')]
-			for folder in folders:
-				normalized = _os.path.normcase(_os.path.abspath(folder))
-				if normalized in seen or not _os.path.isdir(folder):
-					continue
-				seen.add(normalized)
-				try:
-					_native_dll_directory_handles.append(_os.add_dll_directory(folder))
-				except OSError:
-					# A missing native dependency will still raise the original import error.
-					pass
+				folders.extend((_os.path.join(root, 'Qt', 'bin'), _os.path.join(root, 'Qt', 'lib')))
+	for folder in folders:
+		normalized = _os.path.normcase(_os.path.abspath(folder))
+		if normalized in seen or not _os.path.isdir(folder):
+			continue
+		seen.add(normalized)
+		try:
+			_native_dll_directory_handles.append(_os.add_dll_directory(folder))
+			_native_dll_diagnostics['directories'].append(folder)
+		except OSError as error:
+			_native_dll_diagnostics['errors'].append(f'{folder}: {error}')
+	for root in python_roots:
+		if not root:
+			continue
+		candidate = _os.path.abspath(_os.path.join(root, 'python3.dll'))
+		if not _os.path.isfile(candidate):
+			continue
+		try:
+			import ctypes as _ctypes
+			_native_dll_modules.append(_ctypes.WinDLL(candidate))
+			_native_dll_diagnostics['python3_dll'] = candidate
+			break
+		except OSError as error:
+			_native_dll_diagnostics['errors'].append(f'{candidate}: {error}')
 	return
 
 _register_pyside_dll_directories()
+composecraft.python_dll_diagnostics = _native_dll_diagnostics
 
 def _execute(method, params=None):
 	return _json.loads(composecraft._execute_json(method, _json.dumps(params)))

@@ -4806,6 +4806,23 @@ impl ComposeCraftApp {
                 .on_hover_text("Pattern scale: 2.0 means twice as large details; 0.5 means half as large. Does not change Displace strength.")
                 .changed();
         });
+        // Coordinates: Zoom -> Rotate (degrees) -> Offset (field units).
+        changed |= Self::scalar_parameter_row(ui, id, "Rotate (deg)", &mut settings.rotate, -180.0, 180.0, false);
+        ui.horizontal(|ui| {
+            ui.label("Offset X");
+            let mut x = settings.offset[0];
+            if Self::number_field(ui, (id, "pattern-offset-x"), &mut x) && x.is_finite() && (-1000000.0..=1000000.0).contains(&x) {
+                settings.offset[0] = x;
+                changed = true;
+            }
+            ui.label("Y");
+            let mut y = settings.offset[1];
+            if Self::number_field(ui, (id, "pattern-offset-y"), &mut y) && y.is_finite() && (-1000000.0..=1000000.0).contains(&y) {
+                settings.offset[1] = y;
+                changed = true;
+            }
+        });
+        ui.small("Spatial order: Zoom → Rotate → Offset. Rotation is about (0,0); offset uses field units before Frequency.");
         ui.add_enabled_ui(fractal, |ui| {
             changed |= Self::scalar_parameter_row(ui, id, "Lacunarity", &mut settings.lacunarity, 1.0, 4.0, true);
             changed |= Self::scalar_parameter_row(ui, id, "Gain", &mut settings.gain, 0.0, 0.99, false);

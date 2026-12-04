@@ -85,19 +85,33 @@ fn dispatch(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 /// Parse GUI options independently of the window, so headless tests can
 /// exercise all supported forms of --control and their order.
 fn parse_gui_options(args: &[String]) -> Result<GuiOptions, Box<dyn std::error::Error>> {
+    parse_gui_options_with_control_env(args, env::var("COMPOSECRAFT_CONTROL_PORT").ok().as_deref())
+}
+
+/// The environment is passed explicitly so tests never mutate the process
+/// environment (Cargo tests may run in parallel).
+fn parse_gui_options_with_control_env(args: &[String], env_port: Option<&str>) -> Result<GuiOptions, Box<dyn std::error::Error>> {
     let mut options = GuiOptions::default();
+    if let Some(value) = env_port.map(str::trim).filter(|value| !value.is_empty()) {
+        if !value.bytes().all(|digit| digit.is_ascii_digit()) {
+            return Err(format!("COMPOSECRAFT_CONTROL_PORT must be a decimal TCP port in 0..=65535, got {value:?}").into());
+        }
+        options.control_port = value.parse::<u16>().map_err(|_| format!("COMPOSECRAFT_CONTROL_PORT must be a decimal TCP port in 0..=65535, got {value:?}"))?;
+        options.remoting = true;
+    }
     let mut index = usize::from(args.first().is_some_and(|command| command == "gui"));
     while index < args.len() {
         match args[index].as_str() {
-            "--control" | "--remoting" => {
-                options.remoting = true;
-                // Accept the intuitive --control 7985 form as well as the
-                // historical --control --control-port 7985 spelling.
-                if args[index] == "--control" && args.get(index + 1).is_some_and(|next| !next.is_empty() && next.bytes().all(|b| b.is_ascii_digit())) {
+            "--control" => {
+                // With no numeric argument, preserve any valid port supplied
+                // by COMPOSECRAFT_CONTROL_PORT; otherwise GUI remains standalone.
+                if args.get(index + 1).is_some_and(|next| !next.is_empty() && next.bytes().all(|b| b.is_ascii_digit())) {
                     index += 1;
                     options.control_port = args[index].parse::<u16>().map_err(|_| "--control port must be an integer in 0..=65535")?;
+                    options.remoting = true;
                 }
             }
+            "--remoting" => options.remoting = true,
             "--no-control" => options.remoting = false,
             // Window stacking is deliberately separate from API remoting.
             "--topmost" | "--always-on-top" => options.topmost = true,
@@ -149,6 +163,9 @@ fn help() {
     println!("ComposeCraft 0.3 — composition-core / composition-engine");
     println!("  composecraft [gui] [--control [PORT]] [--control-port PORT] [--no-control] [--topmost]");
     println!("  --topmost (alias --always-on-top) keeps the window above others; off by default");
+    println!("  COMPOSECRAFT_CONTROL_PORT=PORT enables the GUI listener without any CLI flags");
+    println!("  --control without PORT launches without remoting unless COMPOSECRAFT_CONTROL_PORT is set");
+    println!("  An explicit --control PORT overrides the environment; --no-control disables the listener");
     println!("  --control and --composition-session do not enable topmost; AniCraft effect-file sessions do");
     println!("  --control=PORT and --control-port=PORT also work; 0 requests an available local port");
     println!("  Control errors are reported in the GUI; the editor stays open when the port cannot bind");
@@ -225,7 +242,11 @@ mod control_arguments_tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<GuiOptions, Box<dyn std::error::Error>> {
-        parse_gui_options(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
+        parse_with_env(args, None)
+    }
+
+    fn parse_with_env(args: &[&str], port: Option<&str>) -> Result<GuiOptions, Box<dyn std::error::Error>> {
+        parse_gui_options_with_control_env(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(), port)
     }
 
     #[test]
@@ -236,10 +257,43 @@ mod control_arguments_tests {
             assert!(options.remoting);
             assert_eq!(options.control_port, 7985);
         }
-        let default = parse(&["--control"]).expect("default port");
-        assert!(default.remoting);
-        assert_eq!(default.control_port, 50495);
+        let without_port = parse(&["--control"]).expect("GUI without control port");
+        assert!(!without_port.remoting);
+        assert!(!parse(&["gui", "--control", "--topmost"]).unwrap().remoting);
+        assert!(!parse(&["gui", "--control", "--anicraft-effect-file", "effect.json"]).unwrap().remoting);
+        let explicit_port = parse(&["--control", "--control-port", "7985"]).unwrap();
+        assert!(explicit_port.remoting);
+        assert_eq!(explicit_port.control_port, 7985);
         assert!(!parse(&["--control", "7985", "--no-control"]).unwrap().remoting);
+    }
+
+    #[test]
+    fn control_environment_enables_a_per_process_listener() {
+        for args in [vec![], vec!["gui"], vec!["--control"],
+            vec!["--anicraft-effect-file", "effect.json"]] {
+            let options = parse_with_env(&args, Some("18765")).expect("valid environment port");
+            assert!(options.remoting, "environment listener was disabled for {args:?}");
+            assert_eq!(options.control_port, 18765);
+        }
+        assert!(!parse_with_env(&[], None).unwrap().remoting);
+        assert!(!parse_with_env(&["--control"], Some("")).unwrap().remoting);
+        assert!(parse_with_env(&[], Some("0")).unwrap().remoting);
+        assert_eq!(parse_with_env(&[], Some("0")).unwrap().control_port, 0);
+    }
+
+    #[test]
+    fn explicit_control_arguments_override_the_environment() {
+        let override_port = parse_with_env(&["--control", "21045"], Some("18765")).unwrap();
+        assert!(override_port.remoting);
+        assert_eq!(override_port.control_port, 21045);
+        let named_port = parse_with_env(&["--control-port=21046"], Some("18765")).unwrap();
+        assert!(named_port.remoting);
+        assert_eq!(named_port.control_port, 21046);
+        assert!(!parse_with_env(&["--no-control"], Some("18765")).unwrap().remoting);
+        assert!(!parse_with_env(&["--control", "--no-control"], Some("18765")).unwrap().remoting);
+        for invalid in ["abc", "-1", "65536", "12xyz"] {
+            assert!(parse_with_env(&[], Some(invalid)).is_err(), "invalid environment port {invalid}");
+        }
     }
 
     #[test]

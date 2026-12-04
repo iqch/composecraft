@@ -28,7 +28,7 @@ This transport has no per-request authentication because it is the local process
 
 ## Socket remoting implemented in this patch
 
-The native GUI can listen at `127.0.0.1:50495` when manually enabled or started with `--control`. Override using `--control-port PORT` or `--control-port=PORT` (0 requests a system-assigned port). Remoting is disabled by default. Disable it from the top menu at any time; the listener stops accepting connections, and existing clients finish on the next socket timeout. The listener is local-only, with a maximum of eight simultaneous connections, a 128 KiB per-line ceiling and socket I/O timeouts.
+The native GUI can listen at `127.0.0.1:50495` when manually enabled or started with an explicit control port (for example `--control 50495`). Override using `--control-port PORT` or `--control-port=PORT` (0 requests a system-assigned port). Remoting is disabled by default. Disable it from the top menu at any time; the listener stops accepting connections, and existing clients finish on the next socket timeout. The listener is local-only, with a maximum of eight simultaneous connections, a 128 KiB per-line ceiling and socket I/O timeouts.
 
 Authentication must be the first message on every new connection:
 
@@ -73,7 +73,7 @@ composecraft.exe --control-port=7985
 composecraft.exe --no-control
 ```
 
-`--control` without a port uses 50495; `0` requests an automatically assigned loopback port. The `--control-port` flag enables the listener without requiring `--control`. `--no-control` disables it if it occurs later in the argument list. An invalid port or unknown CLI argument is a startup error: Windows GUI builds now show a native error dialog instead of silently exiting with hidden stderr.
+`--control` without a port opens the GUI **without remoting**. An explicit port starts remoting; `0` requests an automatically assigned loopback port. The `--control-port` flag enables the listener without requiring `--control`. `--no-control` disables it if it occurs later in the argument list. An invalid port or unknown CLI argument is a startup error: Windows GUI builds now show a native error dialog instead of silently exiting with hidden stderr.
 
 If a valid port cannot be bound (already in use, denied, or invalid control token), the **GUI remains open**; it records the reason in Diagnostics and shows a dismissible error window. The API menu allows changing the port and retrying the listener without restarting ComposeCraft. The listen address is strictly `127.0.0.1`.
 
@@ -81,7 +81,7 @@ Remote connections still require the existing 64-character hexadecimal access to
 
 ## Window stacking and standalone launch (ComposeCraft R97)
 
-`--control` / `--control-port` only start the loopback control listener; neither
+`--control` (with an explicit port) / `--control-port` start the loopback control listener; neither
 flag pins the ComposeCraft window above other applications. `--composition-session`
 also uses ordinary window stacking. Plain GUI startup is **not** always-on-top.
 
@@ -98,3 +98,24 @@ even without an explicit `--topmost`, because that mode is an editor window
 belonging to an AniCraft workflow. Other AniCraft launch workflows that need
 this behavior should pass `--topmost` explicitly. Neither option changes TCP
 control authentication, listener behavior, or the contents of saved graphs.
+
+## Per-instance AniCraft launch (ComposeCraft R105)
+
+AniCraft sets `COMPOSECRAFT_CONTROL_PORT` in **each launched ComposeCraft
+process environment** to a separate available loopback TCP port. ComposeCraft
+reads that variable itself on GUI startup; when it contains a valid decimal
+port, it enables the Control listener exactly as if `--control PORT` had been
+passed. No launcher translation or extra CLI flag is needed. For example,
+`COMPOSECRAFT_CONTROL_PORT=18765` makes this instance listen on 127.0.0.1:18765.
+The variable is per-process, not a system-wide port setting; multiple instances
+can listen on separate ports. Neither port is stored in the project document.
+
+If neither `COMPOSECRAFT_CONTROL_PORT` nor an explicit port is set, the GUI
+starts without remoting, including when `--control` has no numeric argument.
+When the environment variable is set, bare `--control` preserves its selected
+port. Explicit `--control PORT`, `--control-port PORT`, and the `=PORT` forms
+override the environment port. `--no-control` disables the listener. An empty
+environment value is treated as unset; a nonempty invalid value produces a
+visible startup error instead of silently starting on the wrong port.
+An unavailable port produces a Diagnostics error and does not terminate the GUI.
+`ANICRAFT_CONTROL_PORT` remains reserved for AniCraft's own service.

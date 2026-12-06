@@ -16,7 +16,7 @@ const SAFE_COMMANDS: &[&str] = &[
     "node.parameter.set", "node.keyframe.set", "render.pixel", "render.inspect",
 ];
 const PURE_OPERATIONS: &[&str] = &[
-    "background", "checkerboard", "invert", "exposure", "merge", "grade",
+    "background", "checkerboard", "invert", "exposure", "merge", "channel_math", "raster_mix", "grade",
     "color_correct", "viewer", "output", "fit", "crop", "pan", "ramp",
     "poly_curve", "shape", "solid", "over",
 ];

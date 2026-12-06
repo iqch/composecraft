@@ -9,6 +9,7 @@ pub(crate) struct EffectFileSession {
     raster_path: Option<PathBuf>,
     raster_version: Option<(SystemTime, u64)>,
     float_raster: Option<(u32, u32, i32, Vec<[f32;4]>)>,
+    native_curves: Vec<composition_core::CurveFile>,
     layer_bounds: Option<[u32; 4]>,
     host_timing: Option<(i32, f64)>,
     pub(crate) title: String,
@@ -19,8 +20,10 @@ pub(crate) struct EffectFileSession {
 
 impl EffectFileSession {
     pub(crate) fn new(path: impl Into<PathBuf>, title: String, raster_path: Option<PathBuf>) -> Self {
-        Self { path: path.into(), raster_path, raster_version: None, float_raster: None, layer_bounds: None, host_timing: None, title, published_semantics: String::new(), published_document: String::new(), published_tweak_generation: None }
+        Self { path: path.into(), raster_path, raster_version: None, float_raster: None, native_curves: Vec::new(), layer_bounds: None, host_timing: None, title, published_semantics: String::new(), published_document: String::new(), published_tweak_generation: None }
     }
+
+    pub(crate) fn native_curves(&self) -> &[composition_core::CurveFile] { &self.native_curves }
 
     pub(crate) fn float_raster(&self) -> Option<&(u32,u32,i32,Vec<[f32;4]>)> { self.float_raster.as_ref() }
 
@@ -70,6 +73,16 @@ impl EffectFileSession {
             if (result.0,result.1) != (width,height) { return Err("float raster does not match PNG dimensions".into()); }
             Some(result)
         } else { None };
+        let curve_path = path.with_extension("curves.json");
+        let native_curves = if curve_path.is_file() {
+            let info = std::fs::metadata(&curve_path).map_err(|error| error.to_string())?;
+            if info.len() > 64 * 1024 * 1024 { return Err("AniCraft native curves exceed 64 MiB".into()); }
+            let files: Vec<composition_core::CurveFile> = serde_json::from_slice(&std::fs::read(&curve_path).map_err(|error| error.to_string())?).map_err(|error| format!("AniCraft native curves: {error}"))?;
+            if files.len() > 1024 { return Err("AniCraft supplied more than 1024 native curve sources".into()); }
+            for file in &files { file.validate().map_err(|error| format!("AniCraft native curve: {error}"))?; }
+            files
+        } else { Vec::new() };
+        self.native_curves = native_curves;
         self.float_raster = float_raster;
         self.raster_version = Some(version);
         Ok(Some((width, height, rgba.into_raw())))
@@ -153,6 +166,24 @@ mod tests {
         assert_eq!(next["entries"][0]["node"], destination);
         assert!(!path.exists());
         std::fs::remove_file(sidecar).unwrap();
+    }
+
+    #[test]
+    fn host_curve_sidecar_is_loaded_and_invalid_json_is_rejected() {
+        let filename = format!("cc-fx-curves-{}-{}.png", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let path = std::env::temp_dir().join(filename);
+        let curves = path.with_extension("curves.json");
+        image::save_buffer_with_format(&path, &[255, 0, 0, 255], 1, 1, image::ColorType::Rgba8, image::ImageFormat::Png).unwrap();
+        std::fs::write(&curves, "[]").unwrap();
+        let mut session = EffectFileSession::new("session.json", "Test".into(), Some(path.clone()));
+        assert!(session.raster_update().unwrap().is_some());
+        assert!(session.native_curves().is_empty());
+        std::fs::write(&curves, "not a curve file").unwrap();
+        let _ = std::fs::remove_file(&path);
+        image::save_buffer_with_format(&path, &[255, 0, 0, 255, 255, 0, 0, 255], 2, 1, image::ColorType::Rgba8, image::ImageFormat::Png).unwrap();
+        assert!(session.raster_update().is_err());
+        let _ = std::fs::remove_file(&curves);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use composition_core::{FieldVectorMode, PatternSettings, CurveMode, CurveSource, PolyData, ColorMode, Domain, Profile, parse_ofx_controls, BoundaryMode, FitAlign, FitBorderMode, FitMode, Graph, InterpolationMode, MergeFormatSource, MergeOperation, MaskChannel, Node, NodeId, NodeOp, OnscreenControlKind, OnscreenGizmo, OnscreenGizmoLayer, OnscreenGizmoShape};
+use composition_core::{FieldVectorMode, PatternSettings, CurveMode, CurveSource, PolyData, ColorMode, Domain, Profile, parse_ofx_controls, BoundaryMode, FitAlign, FitBorderMode, FitMode, Graph, InterpolationMode, MergeFormatSource, MergeOperation, ChannelMathMode, MaskChannel, Node, NodeId, NodeOp, OnscreenControlKind, OnscreenGizmo, OnscreenGizmoLayer, OnscreenGizmoShape};
 use eframe::egui;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use composecraft_automation::{remoting::RemoteServer, Controller, available_render_workers, display_prepared_viewer, render_preview_snapshot};
@@ -49,13 +49,13 @@ mod python_menu;
 // This is the only menu/palette catalog of built-in nodes that can be created.
 // Plugin discovery is independent, because unavailable OFX plugins are not creatable.
 const CREATE_NODE_TYPES: &[(&str, &str, &str)] = &[
-    ("Read", "read", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Crop", "crop", "Img"), ("Displace", "displace", "Img"), ("Pan", "pan", "Img"), ("Merge", "merge", "Img"),
+    ("Read", "read", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Crop", "crop", "Img"), ("Displace", "displace", "Img"), ("Pan", "pan", "Img"), ("Merge", "merge", "Img"), ("RasterMix", "raster_mix", "Img"), ("ChannelMath", "channel_math", "Img"), ("ChannelShuffle", "channel_shuffle", "Img"), ("AlphaMult", "alpha_mult", "Img"), ("Flip", "flip", "Img"), ("4Points", "four_points", "Img"), ("Symmetry", "symmetry", "Img"), ("Line", "line", "Img"),
     ("Background", "background", "Draw"), ("Checkerboard", "checkerboard", "Draw"), ("Pattern", "pattern", "Draw"), ("Vector Field", "vector_field", "Draw"), ("Shape", "shape", "Draw"),
     ("Ramp", "ramp", "Draw"), ("PolyCurve", "poly_curve", "Draw"), ("Region", "curve_region", "Draw"),
     ("SDF Meta", "sdf_meta", "Draw"),
     ("Grade", "grade", "Clr"), ("ColorCorrect", "color_correct", "Clr"), ("Exposure", "exposure", "Clr"),
     ("Invert", "invert", "Clr"),
-    ("ExternalSource", "external_source", "Oth"), ("AnimCurve", "anim_curve", "Oth"), ("Container", "container", "Oth"), ("Viewer", "viewer", "Oth"), ("Output", "output", "Oth"),
+    ("ExternalSource", "external_source", "Oth"), ("CurveSelect", "curve_select", "Oth"), ("AnimCurve", "anim_curve", "Oth"), ("Container", "container", "Oth"), ("Viewer", "viewer", "Oth"), ("Output", "output", "Oth"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1586,6 +1586,7 @@ impl ComposeCraftApp {
         let mut channels: std::collections::BTreeMap<String, &'static str> = registry.get(&node.op).and_then(|kernel| kernel.output_descriptions(node).get(index).cloned()).map(|output| output.channels.into_iter().filter_map(|channel| channel.contract.data_family().map(|family| (channel.name, family))).collect()).unwrap_or_default();
         let slot = if node.disabled { Some(0) } else { match &node.op {
             NodeOp::Merge { format_source, swap, .. } => Some(format_source.input_index() ^ (*swap as usize)),
+            NodeOp::ChannelMath { .. } | NodeOp::RasterMix { .. } | NodeOp::ChannelShuffle { .. } | NodeOp::AlphaMult { .. } | NodeOp::Flip { .. } | NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Line { .. } => Some(0),
             NodeOp::Over => Some(1),
             NodeOp::PolyCurve { curve_source: CurveSource::Input, .. } => Some(0),
             NodeOp::Shape { options, .. } | NodeOp::Ramp { options, .. } | NodeOp::PolyCurve { options, .. } if options.apply => Some(0),
@@ -1663,9 +1664,9 @@ impl ComposeCraftApp {
 
     fn class_color(op: &NodeOp) -> Color32 {
         match op {
-            NodeOp::Read { .. } | NodeOp::ExternalSource | NodeOp::Write { .. } => Color32::from_rgb(99, 93, 71),
-            NodeOp::Merge { .. } | NodeOp::Over => Color32::from_rgb(69, 106, 68),
-            NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Pan { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } => Color32::from_rgb(147, 98, 43),
+            NodeOp::Read { .. } | NodeOp::ExternalSource { .. } | NodeOp::Write { .. } => Color32::from_rgb(99, 93, 71),
+            NodeOp::Merge { .. } | NodeOp::ChannelMath { .. } | NodeOp::RasterMix { .. } | NodeOp::Over => Color32::from_rgb(69, 106, 68),
+            NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Pan { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } | NodeOp::ChannelShuffle { .. } | NodeOp::AlphaMult { .. } | NodeOp::Flip { .. } | NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Line { .. } => Color32::from_rgb(147, 98, 43),
             NodeOp::Background { .. } | NodeOp::Checkerboard { .. } | NodeOp::Pattern { .. } | NodeOp::VectorField { .. } | NodeOp::Solid { .. } | NodeOp::Fit { .. } | NodeOp::Shape { .. } | NodeOp::Ramp { .. } | NodeOp::PolyCurve { .. } | NodeOp::CurveRegion { .. } | NodeOp::SdfMeta { .. } => Color32::from_rgb(74, 80, 85),
             NodeOp::Viewer | NodeOp::Output => Color32::from_rgb(77, 84, 106),
             NodeOp::Ofx { .. } => Color32::from_rgb(71, 85, 116),
@@ -1749,13 +1750,19 @@ impl ComposeCraftApp {
         // Thumbnails are opportunistic: never enqueue an unbounded list or compete
         // for new jobs while a Viewer request is pending.
         if self.viewer_server.has_work() || self.thumbnail_server.has_work() { return; }
-        let graph = if let Some(path) = self.effect_session.as_ref().and_then(EffectFileSession::raster_path) {
+        let float_input = self.effect_session.as_ref().and_then(|session| session.float_raster().map(|(width, height, frame, pixels)| (*width, *height, *frame, pixels.clone(), session.native_curves().to_vec())));
+        let graph = if let Some(path) = self.effect_session.as_ref().and_then(EffectFileSession::raster_path).filter(|_| float_input.is_none()) {
             match Self::remote_preview_graph(&graph, path) { Ok(graph) => graph, Err(_) => return }
         } else { graph };
         self.thumbnail_job = Some((id, frame_number, key, self.container_scope_key()));
         self.thumbnail_server.submit(ctx, move |cancelled| {
-            let (frame, _) = render_preview_snapshot(&graph, &settings, id, frame_number, workers.min(2), cancelled)?;
-            Ok(Self::thumbnail_image(&frame))
+            if let Some((width, height, host_frame, pixels, curves)) = float_input {
+                let rendered = composecraft_runtime::render_branch_with_native_curves(&graph, id, width, height, host_frame, &pixels, &curves)?;
+                Ok(Self::thumbnail_image(&rendered.image))
+            } else {
+                let (frame, _) = render_preview_snapshot(&graph, &settings, id, frame_number, workers.min(2), cancelled)?;
+                Ok(Self::thumbnail_image(&frame))
+            }
         });
     }
 
@@ -1819,14 +1826,71 @@ impl ComposeCraftApp {
                 image
     }
 
+    fn available_native_curve_names(&self) -> Vec<String> {
+        let files = self.effect_session.as_ref().map(|session| session.native_curves().to_vec())
+            .or_else(|| self.composition.as_ref().and_then(|session| session.native_curves()).map(|curves| curves.as_ref().clone()))
+            .unwrap_or_default();
+        let mut names: Vec<String> = files.iter().map(|file| composition_core::native_curve_name(file).to_owned()).filter(|name| !name.is_empty()).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    fn incoming_native_curve_names(&self, input: Option<NodeId>) -> Vec<String> {
+        let mut names = self.available_native_curve_names();
+        let graph = self.snapshot();
+        let mut cursor = input;
+        let mut visited = std::collections::HashSet::new();
+        if cursor.is_none() { return Vec::new(); }
+        while let Some(id) = cursor {
+            if !visited.insert(id) { break; }
+            let Some(source) = graph.node(id) else { break; };
+            match &source.op {
+                NodeOp::ExternalSource { excluded } => {
+                    names.retain(|name| !excluded.contains(name));
+                    break;
+                }
+                NodeOp::CurveSelect { excluded } => {
+                    names.retain(|name| !excluded.contains(name));
+                    cursor = source.inputs.first().copied().flatten();
+                }
+                _ => break,
+            }
+        }
+        names
+    }
+
+    fn curve_selection_editor(ui: &mut egui::Ui, node: NodeId, names: &[String], excluded: &mut Vec<String>) -> bool {
+        ui.strong(format!("Native curves ({})", names.len()));
+        if names.is_empty() { ui.weak("No native curves received for this frame. The host must send the curves channel."); }
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            if ui.small_button("All").clicked() { changed |= !excluded.is_empty(); excluded.clear(); }
+            if ui.small_button("None").clicked() {
+                for name in names { if !excluded.contains(name) { excluded.push(name.clone()); changed = true; } }
+            }
+        });
+        egui::ScrollArea::vertical().id_salt(("native-curve-select", node)).max_height(220.0).show(ui, |ui| {
+            for name in names {
+                let mut checked = !excluded.contains(name);
+                if ui.checkbox(&mut checked, name).changed() {
+                    changed = true;
+                    if checked { excluded.retain(|item| item != name); }
+                    else { excluded.push(name.clone()); }
+                }
+            }
+        });
+        changed
+    }
+
     fn remote_preview_graph(graph: &Graph, source: &Path) -> Result<Graph, String> {
-        let input = graph.nodes().iter().find(|node| node.name == composecraft_runtime::INPUT_NAME && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput | NodeOp::ExternalSource)).ok_or("AC_LAYER is missing")?.id;
+        let input = graph.nodes().iter().find(|node| node.name == composecraft_runtime::INPUT_NAME && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput | NodeOp::ExternalSource { .. })).ok_or("AC_LAYER is missing")?.id;
         let mut preview = graph.clone();
         let op = NodeOp::Read { filename: source.to_string_lossy().into_owned(), first_frame: -99999, last_frame: 99999, before: composition_core::BoundaryMode::Hold, after: composition_core::BoundaryMode::Hold };
         preview.set_op(input, op).map_err(|error| error.to_string())?;
         // The external source has three outputs; file-based preview contains only raster.
         // Reconnect combined/raster consumers to Read output 0 and disconnect curves-only links.
-        if matches!(graph.node(input).map(|node| &node.op), Some(NodeOp::ExternalSource)) {
+        if matches!(graph.node(input).map(|node| &node.op), Some(NodeOp::ExternalSource { .. })) {
             let connections: Vec<_> = preview.nodes().iter().flat_map(|node| node.inputs.iter().enumerate().filter_map(move |(slot, src)| (*src == Some(input)).then_some((node.id, slot, node.input_outputs[slot])))).collect();
             for (target, slot, port) in connections {
                 if port == 2 { preview.disconnect(target, slot).map_err(|error| error.to_string())?; }
@@ -1891,13 +1955,14 @@ impl ComposeCraftApp {
             Err(error) => { self.cancel_viewer_render(); self.status = format!("Remote Viewer: {error}"); return; }
         };
         let float_raster = self.effect_session.as_ref().and_then(EffectFileSession::float_raster).map(|(w,h,_,pixels)| (*w,*h,pixels.to_vec()));
+        let native_curves = self.effect_session.as_ref().map(|session| session.native_curves().to_vec()).unwrap_or_default();
         let (settings, workers) = { let controller = self.controller.lock().expect("controller lock"); (controller.settings().clone(), controller.render_workers()) };
         let channels = self.viewer_channels;
         self.dirty = false;
         self.viewer_job = Some(ViewerJob { output, frame, key: String::new(), trace: false, remote: true, live_writer: false });
         self.viewer_server.submit(ctx, move |cancelled| {
             let (image, area) = if let Some((width, height, pixels)) = float_raster {
-                composecraft_runtime::render_branch(&original, output, width, height, render_frame, &pixels).and_then(composecraft_runtime::crop_for_viewer).map(|(image, area)| (Arc::new(image), area))?
+                composecraft_runtime::render_branch_with_native_curves(&original, output, width, height, render_frame, &pixels, &native_curves).and_then(composecraft_runtime::crop_for_viewer).map(|(image, area)| (Arc::new(image), area))?
             } else { render_preview_snapshot(&graph, &settings, output, render_frame, workers, cancelled)? };
             Ok(Self::viewer_image(image, area, channels))
         });
@@ -1918,7 +1983,7 @@ impl ComposeCraftApp {
             match session.raster_update() {
                 Ok(Some((width, height, rgba))) => {
                     if let Some(image) = Self::source_thumbnail([width, height], &rgba) {
-                        let inputs: Vec<NodeId> = self.controller.lock().expect("controller lock").graph().nodes().iter().filter(|node| node.name == composecraft_runtime::INPUT_NAME && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput | NodeOp::ExternalSource)).map(|node| node.id).collect();
+                        let inputs: Vec<NodeId> = self.controller.lock().expect("controller lock").graph().nodes().iter().filter(|node| node.name == composecraft_runtime::INPUT_NAME && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput | NodeOp::ExternalSource { .. })).map(|node| node.id).collect();
                         for id in inputs {
                             let texture = ctx.load_texture(format!("anicraft-layer-thumbnail-{id}"), image.clone(), egui::TextureOptions::LINEAR);
                             self.thumbnail_textures.insert(id, texture);
@@ -2408,11 +2473,11 @@ impl ComposeCraftApp {
 
     /// Shared Grade / ColorCorrect mask controls; the node's second input is
     /// always named Mask. With nothing connected, this section is inert.
-    fn mask_controls(ui: &mut egui::Ui, id: NodeId, channel: &mut MaskChannel, invert: &mut bool) -> bool {
+    fn mask_controls(ui: &mut egui::Ui, id: NodeId, channel: &mut MaskChannel, invert: &mut bool, input_number: usize) -> bool {
         let mut changed = false;
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label("Mask (input 2)");
+            ui.label(format!("Mask (input {input_number})"));
             changed |= Self::enum_dropdown(ui, (id, "mask-channel"), channel, &[
                 ("Luma", MaskChannel::Luma), ("Red", MaskChannel::Red), ("Green", MaskChannel::Green),
                 ("Blue", MaskChannel::Blue), ("Alpha", MaskChannel::Alpha),
@@ -2450,7 +2515,7 @@ impl ComposeCraftApp {
         true
     }
 
-    fn grade_rgb_row(ui: &mut egui::Ui, node: NodeId, label: &str, values: &mut [f32; 3], low: f32, high: f32, positive: bool) -> bool {
+    fn grade_rgb_row(ui: &mut egui::Ui, label: &str, values: &mut [f32; 3], low: f32, high: f32, positive: bool) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.label(label);
@@ -2775,7 +2840,7 @@ impl ComposeCraftApp {
                 ui.label("File");
                 ui.horizontal(|ui| {
                     if ui.small_button("…").on_hover_text("Choose input image").clicked() {
-                        if let Some(path) = rfd::FileDialog::new().add_filter("Images", &["jpg", "jpeg", "png", "tif", "tiff", "bmp", "tga", "webp", "exr"]).pick_file() {
+                        if let Some(path) = rfd::FileDialog::new().add_filter("Images / SVG", &["jpg", "jpeg", "png", "tif", "tiff", "bmp", "tga", "webp", "exr", "svg"]).pick_file() {
                             if let Some((pattern, first, last)) = composecraft_automation::discover_sequence(&path) {
                                 *filename = pattern;
                                 *first_frame = first;
@@ -2971,7 +3036,7 @@ impl ComposeCraftApp {
                 });
                 ui.horizontal(|ui| {
                     changed |= ui.checkbox(primary_enabled, "Enabled").changed();
-                    ui.label("Blend"); changed |= Self::enum_dropdown(ui, (node.id, "primary-blend"), primary_blend, &[ ("Over", MergeOperation::Over), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference) ]);
+                    ui.label("Blend"); changed |= Self::enum_dropdown(ui, (node.id, "primary-blend"), primary_blend, &[ ("Over", MergeOperation::Over), ("On Top", MergeOperation::OnTop), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference) ]);
                 });
                 let mut load_primary_path = false;
                 ui.horizontal(|ui| {
@@ -3089,7 +3154,7 @@ impl ComposeCraftApp {
                             changed |= ui.checkbox(&mut block.enabled, "Enabled").changed();
                         });
                         changed |= ui.text_edit_singleline(&mut block.curve.name).changed();
-                        ui.horizontal(|ui| { ui.label("Blend"); changed |= Self::enum_dropdown(ui, (node.id, "extra-blend", index), &mut block.blend, &[("Over",MergeOperation::Over),("Behind",MergeOperation::Behind),("Plus",MergeOperation::Plus),("Multiply",MergeOperation::Multiply),("Screen",MergeOperation::Screen),("Difference",MergeOperation::Difference)]); });
+                        ui.horizontal(|ui| { ui.label("Blend"); changed |= Self::enum_dropdown(ui, (node.id, "extra-blend", index), &mut block.blend, &[("Over",MergeOperation::Over),("On Top",MergeOperation::OnTop),("Behind",MergeOperation::Behind),("Plus",MergeOperation::Plus),("Multiply",MergeOperation::Multiply),("Screen",MergeOperation::Screen),("Difference",MergeOperation::Difference)]); });
                         ui.horizontal(|ui| { changed |= ui.checkbox(&mut block.fill_enabled,"Fill").changed(); changed |= ui.color_edit_button_rgba_unmultiplied(&mut block.fill).changed(); });
                         ui.horizontal(|ui| { changed |= ui.checkbox(&mut block.stroke_enabled,"Stroke").changed(); changed |= ui.color_edit_button_rgba_unmultiplied(&mut block.stroke).changed(); });
                         ui.horizontal(|ui| { ui.label("Width"); changed |= Self::number_field(ui,(node.id,"extra-width",index),&mut block.stroke_width); });
@@ -3235,12 +3300,12 @@ impl ComposeCraftApp {
                     ("Offset", offset, -2.0, 2.0, false),
                     ("Gamma", gamma, 0.01, 4.0, true),
                 ] {
-                    changed |= Self::grade_rgb_row(ui, node.id, label, rgb, low, high, positive);
+                    changed |= Self::grade_rgb_row(ui, label, rgb, low, high, positive);
                 }
                 changed |= ui.checkbox(clamp_black, "Clamp Black").changed();
                 changed |= ui.checkbox(clamp_white, "Clamp White").changed();
                 changed |= ui.add(egui::Slider::new(mix, 0.0..=1.0).text("Mix")).changed();
-                changed |= Self::mask_controls(ui, node.id, mask_channel, mask_invert);
+                changed |= Self::mask_controls(ui, node.id, mask_channel, mask_invert, 2);
             }
             NodeOp::ColorCorrect { saturation, contrast, gamma, gain, offset, mix, pivot, temperature, tint,
                 shadows, midtones, highlights, shadows_saturation, midtones_saturation, highlights_saturation,
@@ -3265,22 +3330,132 @@ impl ComposeCraftApp {
                         ("Highlights", highlights, highlights_saturation),
                     ] {
                         ui.label(label);
-                        changed |= Self::grade_rgb_row(ui, node.id, label, channels, 0.0, 2.0, false);
+                        changed |= Self::grade_rgb_row(ui, label, channels, 0.0, 2.0, false);
                         changed |= Self::scalar_parameter_row(ui, node.id, &format!("{label} saturation"), sat, 0.0, 2.0, false);
                     }
                 });
                 changed |= ui.add(egui::Slider::new(mix, 0.0..=1.0).text("Mix")).changed();
-                changed |= Self::mask_controls(ui, node.id, mask_channel, mask_invert);
+                changed |= Self::mask_controls(ui, node.id, mask_channel, mask_invert, 2);
+            }
+            NodeOp::ChannelShuffle { shuffle } => {
+                ui.label("ChannelShuffle — select RGBA channels or constants 0 and 1");
+                ui.horizontal(|ui| {
+                    ui.label("Shuffle");
+                    let mut typed = shuffle.clone();
+                    if ui.text_edit_singleline(&mut typed).changed() {
+                        let normalized = typed.trim().to_ascii_uppercase();
+                        if !normalized.is_empty() && normalized.len() <= 4 && normalized.bytes().all(|c| matches!(c, b'R' | b'G' | b'B' | b'A' | b'0' | b'1')) { *shuffle = normalized; changed = true; }
+                    }
+                });
+                ui.weak("Examples: A = one logical component (grayscale preview), AAA1, R00A, G001. Multiple symbols output RGBA.");
+            }
+            NodeOp::AlphaMult { mode } => {
+                changed |= Self::enum_dropdown(ui, (node.id, "alpha-mode"), mode, &[("Premultiply", composition_core::AlphaMultiplyMode::Premultiply), ("Unpremultiply", composition_core::AlphaMultiplyMode::Unpremultiply)]);
+                ui.weak("Operates directly on linear RGBA. Most upstream nodes already produce premultiplied pixels.");
+            }
+            NodeOp::Flip { horizontal, vertical } => {
+                changed |= ui.checkbox(horizontal, "Horizontal").changed();
+                changed |= ui.checkbox(vertical, "Vertical").changed();
+            }
+            NodeOp::FourPoints { corners, corner_names } => {
+                ui.label("4Points — map the input's four corners to new positions");
+                ui.weak("Coordinates are fractions of the canvas: 0 = left/top, 1 = right/bottom. Destination quadrilateral may extend outside the frame.");
+                for (i, label) in ["Top left", "Top right", "Bottom right", "Bottom left"].into_iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        changed |= Self::number_field(ui, (node.id, "corner-x", i), &mut corners[i][0]);
+                        changed |= Self::number_field(ui, (node.id, "corner-y", i), &mut corners[i][1]);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Point name");
+                        changed |= ui.text_edit_singleline(&mut corner_names[i]).on_hover_text("Named Point channel in the incoming packet. Empty = use manual coordinates.").changed();
+                    });
+                }
+            }
+            NodeOp::Symmetry { mode, center, center_name, axis, axis_name, sides, sway, source_left } => {
+                ui.label("Symmetry — mirror or radial copies of a sector");
+                changed |= Self::enum_dropdown(ui, (node.id, "symmetry-mode"), mode, &[("Mirror", composition_core::SymmetryMode::Mirror), ("Central", composition_core::SymmetryMode::Central)]);
+                for (label, point, name) in [("Center", center, center_name), ("Axis point", axis, axis_name)] {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        changed |= Self::number_field(ui, (node.id, label, "x"), &mut point[0]);
+                        changed |= Self::number_field(ui, (node.id, label, "y"), &mut point[1]);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Point name");
+                        changed |= ui.text_edit_singleline(name).on_hover_text("Named Point channel in the incoming packet. Empty = use manual coordinates.").changed();
+                    });
+                }
+                changed |= ui.checkbox(source_left, "Use sector on left of axis (otherwise right)").changed();
+                if *mode == composition_core::SymmetryMode::Central {
+                    changed |= ui.add(egui::Slider::new(sides, 2..=128).text("Sides")).changed();
+                    if *sides % 2 == 0 { changed |= ui.checkbox(sway, "Sway — alternate reflected sectors").changed(); }
+                    else { ui.weak("Sway is available only for an even number of sides."); }
+                }
+                ui.weak("Center and axis use normalized canvas coordinates.");
+            }
+            NodeOp::Line { first, first_name, second, second_name, segments, width, rgba, operation, cap, opacity } => {
+                ui.label("Line — draw onto the incoming raster");
+                for (label, point, name) in [("First", first, first_name), ("Second", second, second_name)] {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        changed |= Self::number_field(ui, (node.id, label, "x"), &mut point[0]);
+                        changed |= Self::number_field(ui, (node.id, label, "y"), &mut point[1]);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Point name");
+                        changed |= ui.text_edit_singleline(name).on_hover_text("Named Point channel in the incoming packet. Empty = use manual coordinates.").changed();
+                    });
+                }
+                ui.horizontal(|ui| {
+                    changed |= ui.checkbox(&mut segments[0], "Before").changed();
+                    changed |= ui.checkbox(&mut segments[1], "Between").changed();
+                    changed |= ui.checkbox(&mut segments[2], "After").changed();
+                });
+                changed |= Self::scalar_parameter_row(ui, node.id, "Width (px)", width, 0.01, 512.0, true);
+                ui.horizontal(|ui| { ui.label("Color"); changed |= ui.color_edit_button_rgba_unmultiplied(rgba).changed(); });
+                changed |= Self::enum_dropdown(ui, (node.id, "line-blend"), operation, &[("Over", MergeOperation::Over), ("On Top", MergeOperation::OnTop), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference)]);
+                ui.horizontal(|ui| { ui.label("Cap"); changed |= Self::enum_dropdown(ui, (node.id, "line-cap"), cap, &[("Butt", composition_core::StrokeCap::Butt), ("Round", composition_core::StrokeCap::Round), ("Square", composition_core::StrokeCap::Square)]); });
+                ui.weak("Cap applies to exposed ends of enabled line sections.");
+                ui.collapsing("Width Opacity", |ui| {
+                    ui.weak("Opacity across the line width: 0 = left edge, 1 = right edge. Drag points; double-click to add or right-click to remove.");
+                    changed |= Self::spline_widget(ui, (node.id, "line-width-opacity"), opacity, 0.0, 1.0);
+                });
+            }
+            NodeOp::RasterMix { mix, mask_channel, mask_invert } => {
+                ui.label("RasterMix — interpolate raster A and B, including alpha");
+                changed |= Self::scalar_parameter_row(ui, node.id, "Mix", mix, 0.0, 1.0, false);
+                ui.weak("0 = A, 1 = B. Connected Mask multiplies the Mix amount.");
+                changed |= Self::mask_controls(ui, node.id, mask_channel, mask_invert, 3);
+            }
+            NodeOp::ChannelMath { modes, mask_channel, mask_invert } => {
+                ui.label("Per-channel math (straight linear RGBA)");
+                for (index, label) in ["R", "G", "B", "A"].into_iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        changed |= Self::enum_dropdown(ui, (node.id, "channel-math", index), &mut modes[index], &[("A", ChannelMathMode::A), ("B", ChannelMathMode::B), ("A+B", ChannelMathMode::Add), ("A*B", ChannelMathMode::Multiply)]);
+                    });
+                }
+                ui.label("Mask: 0 keeps A, 1 applies channel operations");
+                changed |= Self::mask_controls(ui, node.id, mask_channel, mask_invert, 3);
             }
             NodeOp::Merge { operation: mode, mix, format_source, swap } => {
                 changed |= ui.checkbox(swap, "Swap A/B").changed();
                 ui.horizontal(|ui| {
                     ui.label("Operation");
-                    changed |= Self::enum_dropdown(ui, (node.id, "merge-op"), mode, &[("Over", MergeOperation::Over), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference)]);
+                    changed |= Self::enum_dropdown(ui, (node.id, "merge-op"), mode, &[("Over", MergeOperation::Over), ("On Top", MergeOperation::OnTop), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference)]);
                 });
+                if *mode == MergeOperation::OnTop {
+                    ui.weak("On Top: B over A, clipped by A alpha. Mix 0 = A; Mix 1 = B over A.");
+                }
                 ui.horizontal(|ui| {
                     ui.label("Output Format From");
-                    changed |= Self::enum_dropdown(ui, (node.id, "merge-format"), format_source, &[("A (Foreground)", MergeFormatSource::A), ("B (Background)", MergeFormatSource::B)]);
+                    let choices = if *mode == MergeOperation::OnTop {
+                        [("A (Matte/Base)", MergeFormatSource::A), ("B (Overlay)", MergeFormatSource::B)]
+                    } else {
+                        [("A (Foreground)", MergeFormatSource::A), ("B (Background)", MergeFormatSource::B)]
+                    };
+                    changed |= Self::enum_dropdown(ui, (node.id, "merge-format"), format_source, &choices);
                 });
                 ui.horizontal(|ui| { ui.label("Mix"); changed |= ui.add(egui::Slider::new(mix, 0.0..=1.0)).changed(); });
             }
@@ -3292,8 +3467,16 @@ impl ComposeCraftApp {
                 if ui.button("Show in Viewer").clicked() { self.viewer_node = Some(node.id); self.dirty = true; }
             }
             NodeOp::ImageInput => { ui.label("External input supplied by an application host."); }
-            NodeOp::ExternalSource => {
+            NodeOp::CurveSelect { excluded } => {
+                ui.label("CurveSelect — filter the incoming native curves by name");
+                let names = self.incoming_native_curve_names(node.inputs.first().copied().flatten());
+                changed |= Self::curve_selection_editor(ui, node.id, &names, excluded);
+                ui.weak("Connect ExternalSource / Curves or another CurveSelect to Source. Only checked curves continue.");
+            }
+            NodeOp::ExternalSource { excluded } => {
                 ui.label("ExternalSource — application host");
+                let names = self.available_native_curve_names();
+                changed |= Self::curve_selection_editor(ui, node.id, &names, excluded);
                 ui.weak("Output 1: Raster + Curves (combined packet)");
                 ui.weak("Output 2: Raster only");
                 ui.weak("Output 3: Curves only (authored Craft NURBS)");
@@ -3485,6 +3668,22 @@ impl ComposeCraftApp {
         }
     }
 
+    fn spatial_control_screen_point(destination: Rect, scale: f32, coordinates: [f32; 2], normalized: bool) -> Pos2 {
+        if normalized {
+            Pos2::new(destination.left() + coordinates[0] * destination.width(), destination.top() + coordinates[1] * destination.height())
+        } else {
+            Pos2::new(destination.left() + coordinates[0] * scale, destination.top() + coordinates[1] * scale)
+        }
+    }
+
+    fn spatial_control_image_point(destination: Rect, scale: f32, pointer: Pos2, normalized: bool) -> Vec2 {
+        if normalized {
+            Vec2::new((pointer.x - destination.left()) / destination.width().max(1.0), (pointer.y - destination.top()) / destination.height().max(1.0))
+        } else {
+            (pointer - destination.min) / scale.max(1e-8)
+        }
+    }
+
     fn onscreen_control_drag_position(position: [f32; 2], delta: Vec2, viewport: Rect) -> [f32; 2] {
         [(position[0] + delta.x / viewport.width().max(1.0)).clamp(0.0, 1.0), (position[1] + delta.y / viewport.height().max(1.0)).clamp(0.0, 1.0)]
     }
@@ -3516,6 +3715,7 @@ impl ComposeCraftApp {
             }
             let index = match &node.op {
                 NodeOp::Merge { format_source, swap, .. } if !node.disabled => format_source.input_index() ^ (*swap as usize),
+                NodeOp::ChannelMath { .. } | NodeOp::RasterMix { .. } if !node.disabled => 0,
                 NodeOp::Over if !node.disabled => 1,
                 NodeOp::Fit { .. } | NodeOp::Container { .. } | NodeOp::ContainerInput { .. } if !node.disabled => break,
                 _ => 0,
@@ -3586,6 +3786,11 @@ impl ComposeCraftApp {
 
     fn onscreen_parameter_value(op: &NodeOp, parameter: &str) -> Option<Value> {
         if let NodeOp::Ofx { parameters, .. } = op { return parameters.get(parameter).cloned(); }
+        if let NodeOp::FourPoints { corners, .. } = op {
+            if let Some(index) = parameter.strip_prefix("corner_").and_then(|value| value.parse::<usize>().ok()) {
+                return corners.get(index).map(|point| json!(point));
+            }
+        }
         serde_json::to_value(op).ok()?.get(parameter).cloned()
     }
 
@@ -3614,6 +3819,11 @@ impl ComposeCraftApp {
         if matches!(node.op, NodeOp::Ofx { .. }) {
             let Some(parameters) = fields.get_mut("parameters").and_then(Value::as_object_mut) else { return; };
             parameters.insert(parameter.to_owned(), value.clone());
+        } else if matches!(node.op, NodeOp::FourPoints { .. }) && parameter.starts_with("corner_") {
+            let Some(index) = parameter.strip_prefix("corner_").and_then(|value| value.parse::<usize>().ok()) else { return; };
+            let Some(corners) = fields.get_mut("corners").and_then(Value::as_array_mut) else { return; };
+            let Some(corner) = corners.get_mut(index) else { return; };
+            *corner = value.clone();
         } else {
             fields.insert(parameter.to_owned(), value.clone());
         }
@@ -3664,7 +3874,7 @@ impl ComposeCraftApp {
         if port == 0 && graph.node(source).is_some_and(|n| !n.disabled && matches!(&n.op, NodeOp::PolyCurve { .. })) { port = 1; }
         let packet = if let Some(session) = &self.effect_session {
             if let Some((width,height,_,pixels)) = session.float_raster() {
-                composecraft_runtime::request_layer_data(&graph, source, port, *width, *height, frame, pixels)?
+                composecraft_runtime::request_layer_data_with_native_curves(&graph, source, port, *width, *height, frame, pixels, session.native_curves())?
             } else {
                 graph = Self::remote_preview_graph(&graph, session.raster_path().ok_or("No remote raster; fetch it with Q")?)?;
                 self.controller.lock().map_err(|e| e.to_string())?.transient_data(&graph, source, port, frame)?
@@ -4058,6 +4268,18 @@ impl ComposeCraftApp {
             let crop_area = Rect::from_two_pos(destination.min + Vec2::new(first[0], first[1]) * scale, destination.min + Vec2::new(second[0], second[1]) * scale);
             Self::paint_dashed_raster_boundary(&ui.painter_at(image_viewport), crop_area, 1.25 / 2.0);
         }
+        let guide_stroke = Stroke::new(1.2, Color32::from_rgb(255, 215, 80));
+        let normalized_screen = |value: [f32; 2]| Pos2::new(destination.left() + value[0] * destination.width(), destination.top() + value[1] * destination.height());
+        let pixel_screen = |value: [f32; 2]| Pos2::new(destination.left() + value[0] * scale, destination.top() + value[1] * scale);
+        match &current {
+            NodeOp::FourPoints { corners, .. } => {
+                let positions = corners.map(normalized_screen);
+                for index in 0..4 { ui.painter().line_segment([positions[index], positions[(index + 1) % 4]], guide_stroke); }
+            }
+            NodeOp::Symmetry { center, axis, .. } => { ui.painter().line_segment([normalized_screen(*center), normalized_screen(*axis)], guide_stroke); }
+            NodeOp::Line { first, second, .. } => { ui.painter().line_segment([pixel_screen(*first), pixel_screen(*second)], guide_stroke); }
+            _ => {},
+        }
         for control in controls {
             match control.kind {
                 OnscreenControlKind::Point => {
@@ -4069,20 +4291,20 @@ impl ComposeCraftApp {
                         }
                         (NodeOp::Pan { zoom_origin, .. }, "zoom_origin") => *zoom_origin,
                         (NodeOp::Pan { move_by, .. }, "move") => *move_by,
-                        (NodeOp::Ofx { .. }, parameter) => {
+                        (_, parameter) => {
                             let Some(pair) = Self::onscreen_parameter_value(&current, parameter).and_then(|value| value.as_array().cloned()) else { continue; };
                             if pair.len() != 2 { continue; }
                             let Some(x) = pair[0].as_f64() else { continue; };
                             let Some(y) = pair[1].as_f64() else { continue; };
                             [x as f32, y as f32]
                         }
-                        _ => continue,
                     };
+                    let normalized = matches!(&current, NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. });
                     let point = if matches!(&current, NodeOp::Pan { .. }) && control.parameter == "move" {
                         let Some(anchor) = pan_move_anchor else { continue; };
                         Self::pan_move_screen_point(destination, scale, anchor, coordinates)
                     } else {
-                        Pos2::new(destination.left() + coordinates[0] * scale, destination.top() + coordinates[1] * scale)
+                        Self::spatial_control_screen_point(destination, scale, coordinates, normalized)
                     };
                     if !image_viewport.expand(18.0).contains(point) { continue; }
                     let color = if matches!(&current, NodeOp::Pan { .. }) && control.parameter == "move" { Color32::from_rgb(96, 223, 255) } else { Color32::from_rgb(255, 215, 80) };
@@ -4123,9 +4345,11 @@ impl ComposeCraftApp {
                                 let Some(anchor) = pan_move_anchor else { continue; };
                                 Self::pan_move_from_screen(destination, scale, anchor, pointer)
                             } else {
-                                (pointer - destination.min) / scale
+                                Self::spatial_control_image_point(destination, scale, pointer, normalized)
                             };
-                            let values = [((coordinates.x * 100.0).round() / 100.0).clamp(-32768.0, 32768.0), ((coordinates.y * 100.0).round() / 100.0).clamp(-32768.0, 32768.0)];
+                            let limit = if normalized { 64.0 } else { 32768.0 };
+                            let precision = if normalized { 1_000_000.0 } else { 100.0 };
+                            let values = [((coordinates.x * precision).round() / precision).clamp(-limit, limit), ((coordinates.y * precision).round() / precision).clamp(-limit, limit)];
                             self.apply_onscreen_change(node_id, &control.parameter, json!(values), true);
                         }
                     }
@@ -4635,7 +4859,8 @@ impl ComposeCraftApp {
             NodeOp::Displace { .. } => "Displace",
             NodeOp::Fit { .. } => "Fit",
             NodeOp::ImageInput => "Image Input",
-            NodeOp::ExternalSource => "ExternalSource",
+            NodeOp::ExternalSource { .. } => "ExternalSource",
+            NodeOp::CurveSelect { .. } => "CurveSelect",
             NodeOp::Read { .. } => "Read",
             NodeOp::Exposure { .. } => "Exposure",
             NodeOp::AnimCurve { .. } => "AnimCurve",
@@ -4651,6 +4876,14 @@ impl ComposeCraftApp {
             NodeOp::ColorCorrect { .. } => "ColorCorrect",
             NodeOp::Over => "Over",
             NodeOp::Merge { .. } => "Merge",
+            NodeOp::ChannelMath { .. } => "ChannelMath",
+            NodeOp::RasterMix { .. } => "RasterMix",
+            NodeOp::ChannelShuffle { .. } => "ChannelShuffle",
+            NodeOp::AlphaMult { .. } => "AlphaMult",
+            NodeOp::Flip { .. } => "Flip",
+            NodeOp::FourPoints { .. } => "4Points",
+            NodeOp::Symmetry { .. } => "Symmetry",
+            NodeOp::Line { .. } => "Line",
             NodeOp::Viewer => "Viewer",
             NodeOp::Output => "Output",
             NodeOp::Write { .. } => "Write",
@@ -4754,7 +4987,7 @@ impl ComposeCraftApp {
     fn generator_properties(ui: &mut egui::Ui, id: NodeId, options: &mut composition_core::GeneratorOptions) -> bool {
         let mut changed = ui.checkbox(&mut options.use_crop, "Use input Crop").changed();
         changed |= ui.checkbox(&mut options.apply, "Apply to input").changed();
-        if options.apply { changed |= Self::enum_dropdown(ui, (id, "generator-merge"), &mut options.operation, &[("Over", MergeOperation::Over), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference)]); }
+        if options.apply { changed |= Self::enum_dropdown(ui, (id, "generator-merge"), &mut options.operation, &[("Over", MergeOperation::Over), ("On Top", MergeOperation::OnTop), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference)]); }
         ui.horizontal(|ui| { ui.label("Fallback size"); changed |= Self::number_field(ui, (id, "gen-width"), &mut options.width).then(|| options.width = options.width.clamp(1, 32768)).is_some(); changed |= Self::number_field(ui, (id, "gen-height"), &mut options.height).then(|| options.height = options.height.clamp(1, 32768)).is_some(); });
         changed
     }
@@ -4862,6 +5095,7 @@ impl ComposeCraftApp {
         let op = match kind {
             "read" => json!({"kind":"read","filename":"","first_frame":settings.first_frame,"last_frame":settings.last_frame,"before":"hold","after":"hold"}),
             "external_source" => json!({"kind":"external_source"}),
+            "curve_select" => serde_json::to_value(NodeOp::curve_select_default()).expect("CurveSelect defaults"),
             "write" => json!({"kind":"write","filename":"render.####.png","first_frame":settings.first_frame,"last_frame":settings.last_frame,"frame_increment":1,"format":composition_core::RasterFormat::rgba32f(Some([1920, 1080])),"force_resolution":true,"roi_rows":16,"delay":0}),
             "background" => json!({"kind":"background","rgba":[0.0,0.0,0.0,1.0],"width":1920,"height":1080}),
             "checkerboard" => json!({"kind":"checkerboard","color_a":[0.85,0.85,0.85,1.0],"color_b":[0.55,0.55,0.55,1.0],"cell_size":64.0,"width":1920,"height":1080}),
@@ -4870,6 +5104,14 @@ impl ComposeCraftApp {
             "displace" => serde_json::to_value(NodeOp::displace_default()).expect("displace defaults"),
             "fit" => serde_json::to_value(NodeOp::fit_default()).expect("fit defaults"),
             "merge" => serde_json::to_value(NodeOp::merge_default()).expect("merge defaults"),
+            "channel_math" => serde_json::to_value(NodeOp::channel_math_default()).expect("channel math defaults"),
+            "raster_mix" => serde_json::to_value(NodeOp::raster_mix_default()).expect("raster mix defaults"),
+            "channel_shuffle" => serde_json::to_value(NodeOp::channel_shuffle_default()).expect("channel shuffle defaults"),
+            "alpha_mult" => serde_json::to_value(NodeOp::alpha_mult_default()).expect("alpha mult defaults"),
+            "flip" => serde_json::to_value(NodeOp::flip_default()).expect("flip defaults"),
+            "four_points" => serde_json::to_value(NodeOp::four_points_default()).expect("4Points defaults"),
+            "symmetry" => serde_json::to_value(NodeOp::symmetry_default()).expect("symmetry defaults"),
+            "line" => serde_json::to_value(NodeOp::line_default()).expect("line defaults"),
             "grade" => serde_json::to_value(NodeOp::grade_default()).expect("grade defaults"),
             "color_correct" => serde_json::to_value(NodeOp::color_correct_default()).expect("color defaults"),
             "exposure" => json!({"kind":"exposure","stops":0.0}),
@@ -4895,7 +5137,7 @@ impl ComposeCraftApp {
             }
             _ => return None,
         };
-        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "pattern" => "Pattern", "vector_field" => "Vector Field", "displace" => "Displace", "fit" => "Fit", "merge" => "Merge", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Ramp", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
+        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "curve_select" => "CurveSelect", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "pattern" => "Pattern", "vector_field" => "Vector Field", "displace" => "Displace", "fit" => "Fit", "merge" => "Merge", "channel_math" => "ChannelMath", "raster_mix" => "RasterMix", "channel_shuffle" => "ChannelShuffle", "alpha_mult" => "AlphaMult", "flip" => "Flip", "four_points" => "4Points", "symmetry" => "Symmetry", "line" => "Line", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Ramp", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
         Some((label, op))
     }
 
@@ -6450,7 +6692,7 @@ mod graph_ui_tests {
             assert!(kinds.insert(kind), "duplicate node type in menu: {kind}");
         }
         assert!(kinds.contains("grade") && kinds.contains("color_correct"));
-        for (kind, expected) in [("pan", "Img"), ("merge", "Img"), ("anim_curve", "Oth"), ("external_source", "Oth")] {
+        for (kind, expected) in [("pan", "Img"), ("merge", "Img"), ("channel_math", "Img"), ("raster_mix", "Img"), ("anim_curve", "Oth"), ("external_source", "Oth")] {
             let matches: Vec<_> = CREATE_NODE_TYPES.iter().filter(|(_, key, _)| *key == kind).collect();
             assert_eq!(matches.len(), 1, "expected one menu entry for {kind}");
             assert_eq!(matches[0].2, expected, "wrong category for {kind}");
@@ -6824,6 +7066,40 @@ mod curve_picker_tests {
         assert_eq!(ComposeCraftApp::curve_picker_position(viewport, Pos2::new(-50.0, -50.0), 1), viewport.min);
         let small = Rect::from_min_size(Pos2::new(5.0, 10.0), Vec2::new(100.0, 80.0));
         assert_eq!(ComposeCraftApp::curve_picker_position(small, Pos2::new(999.0, 999.0), 100), small.min);
+    }
+}
+
+#[cfg(test)]
+mod point_control_r114_tests {
+    use super::*;
+
+    #[test]
+    fn four_corners_are_addressable_without_replacing_other_points() {
+        let mut op = NodeOp::four_points_default();
+        assert_eq!(ComposeCraftApp::onscreen_parameter_value(&op, "corner_2"), Some(json!([1.0, 1.0])));
+        if let NodeOp::FourPoints { corners, corner_names } = &mut op {
+            corners[2] = [0.8, 0.9];
+            corner_names[2] = "tracked".into();
+        }
+        assert_eq!(ComposeCraftApp::onscreen_parameter_value(&op, "corner_2"), Some(json!([0.8, 0.9])));
+        assert_eq!(op.onscreen_controls().len(), 4);
+    }
+
+    #[test]
+    fn screen_pixel_and_normalized_positions_roundtrip_at_zoom() {
+        let destination = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(200.0, 100.0));
+        let screen = ComposeCraftApp::spatial_control_screen_point(destination, 0.4, [0.5, 0.25], true);
+        assert_eq!(screen, Pos2::new(110.0, 45.0));
+        assert_eq!(ComposeCraftApp::spatial_control_image_point(destination, 0.4, screen, true), Vec2::new(0.5, 0.25));
+        let pixel = ComposeCraftApp::spatial_control_screen_point(destination, 0.4, [250.0, 125.0], false);
+        assert_eq!(pixel, Pos2::new(110.0, 70.0));
+        assert_eq!(ComposeCraftApp::spatial_control_image_point(destination, 0.4, pixel, false), Vec2::new(250.0, 125.0));
+    }
+
+    #[test]
+    fn symmetry_and_line_expose_two_point_handles() {
+        assert_eq!(NodeOp::symmetry_default().onscreen_controls().len(), 2);
+        assert_eq!(NodeOp::line_default().onscreen_controls().len(), 2);
     }
 }
 

@@ -638,7 +638,7 @@ dependencies = [
 [[package]]
 name = "composecraft-ofx"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "cc",
  "composition-core",
@@ -650,7 +650,7 @@ dependencies = [
 [[package]]
 name = "composecraft-runtime"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composecraft-ofx",
  "composition-core",
@@ -665,7 +665,7 @@ dependencies = [
 [[package]]
 name = "composition-core"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "craft-nurbs",
  "craft-patterns",
@@ -676,7 +676,7 @@ dependencies = [
 [[package]]
 name = "composition-engine"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -688,18 +688,19 @@ dependencies = [
 [[package]]
 name = "composition-io-files"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composition-core",
  "composition-engine",
  "composition-node-api",
  "image",
+ "resvg 0.47.0",
 ]
 
 [[package]]
 name = "composition-node-api"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composition-core",
  "craft-nurbs",
@@ -709,7 +710,7 @@ dependencies = [
 [[package]]
 name = "composition-node-basic"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -720,7 +721,7 @@ dependencies = [
 [[package]]
 name = "composition-node-color-correct"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -729,7 +730,7 @@ dependencies = [
 [[package]]
 name = "composition-node-exposure"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -738,7 +739,7 @@ dependencies = [
 [[package]]
 name = "composition-node-grade"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -747,7 +748,7 @@ dependencies = [
 [[package]]
 name = "composition-node-invert"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -756,7 +757,7 @@ dependencies = [
 [[package]]
 name = "composition-node-io"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -766,7 +767,7 @@ dependencies = [
 [[package]]
 name = "composition-node-merge"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -775,7 +776,7 @@ dependencies = [
 [[package]]
 name = "composition-node-ofx"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composecraft-ofx",
  "composition-core",
@@ -786,7 +787,7 @@ dependencies = [
 [[package]]
 name = "composition-node-pan"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -795,7 +796,7 @@ dependencies = [
 [[package]]
 name = "composition-node-registry"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#2e251a11238bb9fe184db25c6eeaaa12df682f1c"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#0489d92e74b1b5df7e2c388aaf4b4bb4b40151b2"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -948,7 +949,7 @@ dependencies = [
 [[package]]
 name = "craft-nurbs"
 version = "0.23.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#94915ac50fdd573ef3df9e934b5802a4dad2aa0b"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#9b6a12d1d05183bf3e414a7fd3fa5e785c9e7ca3"
 dependencies = [
  "craft-nurbs-color",
  "craft-nurbs-geom",
@@ -964,7 +965,7 @@ dependencies = [
 [[package]]
 name = "craft-nurbs-color"
 version = "0.23.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#94915ac50fdd573ef3df9e934b5802a4dad2aa0b"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#9b6a12d1d05183bf3e414a7fd3fa5e785c9e7ca3"
 dependencies = [
  "craft-cms",
  "craft-color-ui",
@@ -979,7 +980,7 @@ dependencies = [
 [[package]]
 name = "craft-nurbs-geom"
 version = "0.23.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#94915ac50fdd573ef3df9e934b5802a4dad2aa0b"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#9b6a12d1d05183bf3e414a7fd3fa5e785c9e7ca3"
 dependencies = [
  "craft-nurbs-math",
  "kurbo 0.13.1",
@@ -990,7 +991,7 @@ dependencies = [
 [[package]]
 name = "craft-nurbs-math"
 version = "0.23.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#94915ac50fdd573ef3df9e934b5802a4dad2aa0b"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#9b6a12d1d05183bf3e414a7fd3fa5e785c9e7ca3"
 dependencies = [
  "kurbo 0.13.1",
  "serde",
@@ -1000,7 +1001,7 @@ dependencies = [
 [[package]]
 name = "craft-nurbs-pathops"
 version = "0.23.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#94915ac50fdd573ef3df9e934b5802a4dad2aa0b"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#9b6a12d1d05183bf3e414a7fd3fa5e785c9e7ca3"
 dependencies = [
  "craft-nurbs-geom",
  "kurbo 0.13.1",
@@ -1311,7 +1312,7 @@ dependencies = [
  "log",
  "mime_guess2",
  "profiling",
- "resvg",
+ "resvg 0.45.1",
 ]
 
 [[package]]
@@ -2240,6 +2241,12 @@ name = "imagesize"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edcd27d72f2f071c64249075f42e205ff93c9a4c5f6c6da53e79ed9f9832c285"
+
+[[package]]
+name = "imagesize"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09e54e57b4c48b40f7aec75635392b12b3421fa26fe8b4332e63138ed278459c"
 
 [[package]]
 name = "indexmap"
@@ -3608,9 +3615,23 @@ dependencies = [
  "log",
  "pico-args",
  "rgb",
- "svgtypes",
- "tiny-skia",
- "usvg",
+ "svgtypes 0.15.3",
+ "tiny-skia 0.11.4",
+ "usvg 0.45.1",
+]
+
+[[package]]
+name = "resvg"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9be183ad6a216aa96f33e4c8033b0988b8b3ea6fd2359d19af5bac4643fd8e81"
+dependencies = [
+ "log",
+ "pico-args",
+ "rgb",
+ "svgtypes 0.16.2",
+ "tiny-skia 0.12.0",
+ "usvg 0.47.0",
 ]
 
 [[package]]
@@ -3651,6 +3672,15 @@ name = "roxmltree"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
+
+[[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "rustc-hash"
@@ -4007,6 +4037,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "svgtypes"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f12b12995e3638c70618c1facb1ce65302f6a6f706b675f07c58a5d7391120e"
+dependencies = [
+ "kurbo 0.13.1",
+ "siphasher",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4151,7 +4191,22 @@ dependencies = [
  "cfg-if",
  "log",
  "png 0.17.16",
- "tiny-skia-path",
+ "tiny-skia-path 0.11.4",
+]
+
+[[package]]
+name = "tiny-skia"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
+dependencies = [
+ "arrayref",
+ "arrayvec",
+ "bytemuck",
+ "cfg-if",
+ "log",
+ "png 0.18.1",
+ "tiny-skia-path 0.12.0",
 ]
 
 [[package]]
@@ -4159,6 +4214,17 @@ name = "tiny-skia-path"
 version = "0.11.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c9e7fc0c2e86a30b117d0462aa261b72b7a99b7ebd7deb3a14ceda95c5bdc93"
+dependencies = [
+ "arrayref",
+ "bytemuck",
+ "strict-num",
+]
+
+[[package]]
+name = "tiny-skia-path"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edca365c3faccca67d06593c5980fa6c57687de727a03131735bb85f01fdeeb9"
 dependencies = [
  "arrayref",
  "bytemuck",
@@ -4390,16 +4456,38 @@ dependencies = [
  "base64",
  "data-url",
  "flate2",
- "imagesize",
+ "imagesize 0.13.0",
  "kurbo 0.11.3",
  "log",
  "pico-args",
- "roxmltree",
+ "roxmltree 0.20.0",
  "simplecss",
  "siphasher",
  "strict-num",
- "svgtypes",
- "tiny-skia-path",
+ "svgtypes 0.15.3",
+ "tiny-skia-path 0.11.4",
+ "xmlwriter",
+]
+
+[[package]]
+name = "usvg"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d46cf96c5f498d36b7a9693bc6a7075c0bb9303189d61b2249b0dc3d309c07de"
+dependencies = [
+ "base64",
+ "data-url",
+ "flate2",
+ "imagesize 0.14.0",
+ "kurbo 0.13.1",
+ "log",
+ "pico-args",
+ "roxmltree 0.21.2",
+ "simplecss",
+ "siphasher",
+ "strict-num",
+ "svgtypes 0.16.2",
+ "tiny-skia-path 0.12.0",
  "xmlwriter",
 ]
 

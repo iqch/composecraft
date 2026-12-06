@@ -85,6 +85,10 @@ impl CompositionRuntime {
 
     pub fn title(&self) -> &str { &self.title }
 
+    pub fn native_curves(&self) -> Option<Arc<Vec<composition_core::CurveFile>>> {
+        self.source.as_ref()?.native_curve_snapshot()
+    }
+
     fn changed(&mut self, controller: &Arc<Mutex<Controller>>) -> Result<(), String> {
         let (graph, graph_string) = {
             let state = controller.lock().map_err(|error| error.to_string())?;

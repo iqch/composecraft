@@ -5212,6 +5212,39 @@ impl ComposeCraftApp {
         }
     }
 
+    fn viewer_shortcut_source(graph: &Graph, selected: NodeId) -> Option<(NodeId, usize)> {
+        let node = graph.node(selected)?;
+        let (source, original_output) = if matches!(&node.op, NodeOp::Viewer) {
+            (node.inputs.first().copied().flatten()?, node.input_outputs.first().copied())
+        } else { (selected, None) };
+        let outputs = &graph.node(source)?.outputs;
+        original_output.filter(|index| outputs.get(*index).is_some_and(|port| matches!(&port.kind, composition_core::OutputKind::RgbaImage | composition_core::OutputKind::Image)))
+            .map(|index| (source, index))
+            .or_else(|| outputs.iter().position(|port| matches!(&port.kind, composition_core::OutputKind::RgbaImage | composition_core::OutputKind::Image)).map(|index| (source, index)))
+    }
+
+    fn add_connected_viewer_under_cursor(&mut self, graph: &Graph, pointer: Pos2) {
+        let Some(selected) = self.selected else { return; };
+        let Some((source, output)) = Self::viewer_shortcut_source(graph, selected) else {
+            self.status = "V: the selected node has no raster output".into();
+            return;
+        };
+        let Some(position) = self.graph_canvas.and_then(|canvas| Self::graph_point_under_cursor(canvas, self.graph_pan, self.graph_zoom, pointer)) else { return; };
+        let mut label = "Viewer".to_owned();
+        for index in 1.. {
+            if !graph.nodes().iter().any(|node| node.name == label) { break; }
+            label = format!("Viewer{index}");
+        }
+        if let Some(result) = self.command("graph.add_connected_viewer", json!({ "source": source, "output": output, "name": label })) {
+            if let Some(id) = result.get("id").and_then(Value::as_u64) {
+                self.node_positions.insert(id, position);
+                self.select_only(id);
+                self.viewer_node = Some(id);
+                self.dirty = true;
+            }
+        }
+    }
+
     fn add_node_kind(&mut self, kind: &str) {
         self.add_node_kind_at(kind, None);
     }
@@ -6103,20 +6136,25 @@ impl ComposeCraftApp {
             self.navigate_container(self.container_path.len() - 1);
             return;
         }
-        if hovered && self.temporary_viewer.is_none() && !ui.ctx().egui_wants_keyboard_input() && ui.ctx().input(|input| input.key_pressed(egui::Key::V) && !input.modifiers.ctrl && !input.modifiers.alt && !input.modifiers.shift && !input.modifiers.command) {
-            let hovered_node = ui.ctx().pointer_hover_pos().and_then(|pointer| graph.nodes().iter().enumerate().rev().find(|(index, node)| rect_of(node, self.position(node.id, *index)).contains(pointer)).map(|(_, node)| node.id));
-            if let Some(source) = hovered_node {
-                let source = graph.node(source).and_then(|node| if matches!(node.op, NodeOp::Viewer) { node.inputs.first().copied().flatten() } else { Some(source) });
-                if let Some(source) = source {
-                let previous_key = self.viewer_node.map(|viewer| self.controller.lock().expect("controller lock").output_dependency_key(viewer)).unwrap_or_default();
-                match TemporaryViewer::new(&graph, source, self.viewer_node, self.preview.clone(), self.viewer_dimensions, self.viewer_source_area, previous_key, self.timeline_channel.frame(), self.dirty || self.viewer_server.has_work()) {
-                    Ok(temporary) => {
-                        self.temporary_viewer = Some(temporary);
-                        self.dirty = true;
-                        ui.ctx().request_repaint();
+        if graph_can_pan && !self.context_editor_open && self.temporary_viewer.is_none() && !ui.ctx().egui_wants_keyboard_input() && ui.ctx().input(|input| input.key_pressed(egui::Key::V) && !input.modifiers.ctrl && !input.modifiers.alt && !input.modifiers.shift && !input.modifiers.command) {
+            if let Some(pointer) = ui.ctx().pointer_hover_pos() {
+                let hovered_node = graph.nodes().iter().enumerate().rev().find(|(index, node)| rect_of(node, self.position(node.id, *index)).expand(10.0).contains(pointer)).map(|(_, node)| node.id);
+                if let Some(source) = hovered_node {
+                    let source = graph.node(source).and_then(|node| if matches!(node.op, NodeOp::Viewer) { node.inputs.first().copied().flatten() } else { Some(source) });
+                    if let Some(source) = source {
+                        let previous_key = self.viewer_node.map(|viewer| self.controller.lock().expect("controller lock").output_dependency_key(viewer)).unwrap_or_default();
+                        match TemporaryViewer::new(&graph, source, self.viewer_node, self.preview.clone(), self.viewer_dimensions, self.viewer_source_area, previous_key, self.timeline_channel.frame(), self.dirty || self.viewer_server.has_work()) {
+                            Ok(temporary) => {
+                                self.temporary_viewer = Some(temporary);
+                                self.dirty = true;
+                                ui.ctx().request_repaint();
+                            }
+                            Err(error) => self.status = format!("V Preview: {error}"),
+                        }
                     }
-                    Err(error) => self.status = format!("V Preview: {error}"),
-                }
+                } else if !context_rect.is_some_and(|overlay| overlay.contains(pointer)) {
+                    self.add_connected_viewer_under_cursor(&graph, pointer);
+                    ui.ctx().request_repaint();
                 }
             }
         }
@@ -7423,5 +7461,36 @@ mod polycurve_multiblock_gui_tests {
         let variants = composition_core::available_pattern_presets();
         assert_eq!(variants.len(), 25);
         assert!(variants.iter().any(|(key, label)| key == "CellularSecond" && *label == "Cellular F2"));
+    }
+}
+
+#[cfg(test)]
+mod permanent_viewer_shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn selected_source_and_existing_viewer_resolve_to_same_raster_output() {
+        let mut graph = Graph::new();
+        let source = graph.add(NodeOp::Background { rgba: [0.1, 0.2, 0.3, 1.0], width: 32, height: 24 }, "Source").unwrap();
+        let viewer = graph.add(NodeOp::Viewer, "Viewer").unwrap();
+        graph.connect(source, viewer, 0).unwrap();
+        let unused = graph.add(NodeOp::Viewer, "Unconnected").unwrap();
+        assert_eq!(ComposeCraftApp::viewer_shortcut_source(&graph, source), Some((source, 0)));
+        assert_eq!(ComposeCraftApp::viewer_shortcut_source(&graph, viewer), Some((source, 0)));
+        assert_eq!(ComposeCraftApp::viewer_shortcut_source(&graph, unused), None);
+        assert_eq!(ComposeCraftApp::viewer_shortcut_source(&graph, 999999), None);
+    }
+
+    #[test]
+    fn viewer_created_at_pointer_stays_centered_after_graph_zoom_and_pan() {
+        let canvas = Rect::from_min_size(Pos2::new(180.0, 110.0), Vec2::new(800.0, 500.0));
+        let pan = Vec2::new(-40.0, 25.0);
+        let zoom = 1.6;
+        let pointer = Pos2::new(540.0, 390.0);
+        let position = ComposeCraftApp::graph_point_under_cursor(canvas, pan, zoom, pointer).unwrap();
+        let on_screen_center = canvas.min + pan + (position.to_vec2() + Vec2::new(84.0, 40.0)) * zoom;
+        assert!((on_screen_center.x - pointer.x).abs() < 0.001);
+        assert!((on_screen_center.y - pointer.y).abs() < 0.001);
+        assert!(ComposeCraftApp::graph_point_under_cursor(canvas, pan, zoom, Pos2::new(10.0, 10.0)).is_none());
     }
 }

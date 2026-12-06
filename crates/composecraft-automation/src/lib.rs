@@ -811,7 +811,7 @@ impl Controller {
             }
             "engine.commands" => Ok(json!({ "commands": [
                 "engine.commands", "engine.execute", "object.document", "object.node", "object.node.set", "document.inspect", "project.settings", "project.configure", "project.new", "project.save", "project.load", "project.metadata.get", "project.metadata.set", "project.metadata.delete", "project.metadata.clear", "project.metadata.replace", "project.metadata.update", "project.undo", "project.redo", "project.history", "project.is_dirty", "project.reference.import", "project.reference.refresh",
-                "tweak.preview", "tweak.export", "tweak.clear", "tweak.commit", "graph.context.set", "graph.binding.set", "graph.curve.keys.set", "graph.scope.snapshot", "graph.scope.execute", "graph.container.resize", "graph.reset", "graph.demo", "graph.add", "graph.add_after", "graph.remove", "graph.remove_many", "graph.paste", "graph.set_op", "graph.rename",
+                "tweak.preview", "tweak.export", "tweak.clear", "tweak.commit", "graph.context.set", "graph.binding.set", "graph.curve.keys.set", "graph.scope.snapshot", "graph.scope.execute", "graph.container.resize", "graph.reset", "graph.demo", "graph.add", "graph.add_after", "graph.add_connected_viewer", "graph.remove", "graph.remove_many", "graph.paste", "graph.set_op", "graph.rename",
                 "ofx.scan", "ofx.describe", "ofx.add", "ofx.parameter.set", "node.parameter.set", "node.keyframe.set", "preset.list", "preset.suggest", "preset.save", "preset.apply", "graph.connect", "graph.disconnect", "graph.splice", "graph.insert_after", "graph.detach", "graph.style", "graph.bypass", "graph.duplicate", "graph.replace", "graph.outputs.set", "graph.export", "graph.import", "project.ui.get", "project.ui.set",
                 "render.pixel", "render.inspect", "render.enqueue", "render.jobs", "render.start", "render.execute", "render.remove", "render.retry", "render.pause", "render.resume", "render.clear_completed"
             ] })),
@@ -1026,6 +1026,20 @@ impl Controller {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("Node");
                 let id = self.graph.add(op, name).map_err(|e| e.to_string())?;
                 Ok(json!({ "id": id }))
+            }
+            "graph.add_connected_viewer" => {
+                let source = id_param(params, "source")?;
+                let output = params.get("output").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("Viewer");
+                let port = self.graph.node(source).and_then(|node| node.outputs.get(output)).ok_or("Viewer source has no such output")?;
+                if !matches!(&port.kind, composition_core::OutputKind::RgbaImage | composition_core::OutputKind::Image) {
+                    return Err("Viewer requires a raster output".into());
+                }
+                let mut graph = self.graph.clone();
+                let id = graph.add(NodeOp::Viewer, name).map_err(|error| error.to_string())?;
+                graph.connect_output(source, output, id, 0).map_err(|error| error.to_string())?;
+                self.graph = graph;
+                Ok(json!({ "id": id, "source": source, "output": output }))
             }
             "graph.add_after" => {
                 let source = id_param(params, "source")?;
@@ -2196,5 +2210,40 @@ mod document_metadata_parity_tests {
         opened.execute("project.load", &json!({"path": path})).unwrap();
         assert_eq!(opened.execute("project.metadata.get", &Value::Null).unwrap(), json!({}));
         fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod connected_viewer_command_tests {
+    use super::*;
+
+    #[test]
+    fn viewer_is_added_and_connected_atomically_without_rewiring_existing_viewers() {
+        let mut controller = Controller::new();
+        controller.execute("project.new", &Value::Null).unwrap();
+        let source = controller.execute("graph.add", &json!({"name":"Background", "op":{"kind":"background", "rgba":[0.1,0.2,0.3,1.0], "width":32,"height":24}})).unwrap()["id"].as_u64().unwrap();
+        let original = controller.graph().nodes().iter().find(|node| matches!(&node.op, NodeOp::Viewer)).unwrap().id;
+        controller.execute("graph.connect", &json!({"from":source,"to":original,"input":0})).unwrap();
+        let before = controller.graph().nodes().len();
+        let id = controller.execute("graph.add_connected_viewer", &json!({"source":source,"name":"Viewer1"})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(controller.graph().nodes().len(), before + 1);
+        assert_eq!(controller.graph().node(original).unwrap().inputs[0], Some(source));
+        assert_eq!(controller.graph().node(id).unwrap().inputs[0], Some(source));
+        assert_eq!(controller.graph().node(id).unwrap().name, "Viewer1");
+        controller.execute("project.undo", &Value::Null).unwrap();
+        assert!(controller.graph().node(id).is_none());
+        assert_eq!(controller.graph().nodes().len(), before);
+        assert_eq!(controller.graph().node(original).unwrap().inputs[0], Some(source));
+    }
+
+    #[test]
+    fn invalid_source_does_not_add_a_dangling_viewer() {
+        let mut controller = Controller::new();
+        controller.execute("project.new", &Value::Null).unwrap();
+        let original = controller.graph().nodes().iter().find(|node| matches!(&node.op, NodeOp::Viewer)).unwrap().id;
+        let before = controller.graph().nodes().len();
+        assert!(controller.execute("graph.add_connected_viewer", &json!({"source":original})).is_err());
+        assert!(controller.execute("graph.add_connected_viewer", &json!({"source":999999})).is_err());
+        assert_eq!(controller.graph().nodes().len(), before);
     }
 }

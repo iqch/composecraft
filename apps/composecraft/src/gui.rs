@@ -3368,9 +3368,10 @@ impl ComposeCraftApp {
                     });
                     ui.horizontal(|ui| {
                         ui.label("Point name");
-                        changed |= ui.text_edit_singleline(&mut corner_names[i]).on_hover_text("Named Point channel in the incoming packet. Empty = use manual coordinates.").changed();
+                        changed |= ui.text_edit_singleline(&mut corner_names[i]).on_hover_text("Optional Point channel (pixel coordinates). Empty/missing = use the manual position.").changed();
                     });
                 }
+                ui.weak("Handles show the manual/fallback corners. Named Point inputs override them only when present.");
             }
             NodeOp::Symmetry { mode, center, center_name, axis, axis_name, sides, sway, source_left } => {
                 ui.label("Symmetry — mirror or radial copies of a sector");
@@ -3392,7 +3393,7 @@ impl ComposeCraftApp {
                     if *sides % 2 == 0 { changed |= ui.checkbox(sway, "Sway — alternate reflected sectors").changed(); }
                     else { ui.weak("Sway is available only for an even number of sides."); }
                 }
-                ui.weak("Center and axis use normalized canvas coordinates.");
+                ui.weak("Center/axis manual values are normalized. Named Point inputs use pixel coordinates; if absent, the on-screen manual values apply.");
             }
             NodeOp::Line { first, first_name, second, second_name, segments, width, rgba, operation, cap, opacity } => {
                 ui.label("Line — draw onto the incoming raster");
@@ -3421,6 +3422,7 @@ impl ComposeCraftApp {
                     ui.weak("Opacity across the line width: 0 = left edge, 1 = right edge. Drag points; double-click to add or right-click to remove.");
                     changed |= Self::spline_widget(ui, (node.id, "line-width-opacity"), opacity, 0.0, 1.0);
                 });
+                ui.weak("Line handles use pixel coordinates. Missing or empty Point names always use these manual values.");
             }
             NodeOp::RasterMix { mix, mask_channel, mask_invert } => {
                 ui.label("RasterMix — interpolate raster A and B, including alpha");
@@ -3666,6 +3668,10 @@ impl ComposeCraftApp {
                 painter.rect_stroke(Rect::from_center_size(point, Vec2::splat(20.0)), egui::CornerRadius::ZERO, Stroke::new(1.5, color), egui::StrokeKind::Outside);
             }
         }
+    }
+
+    fn spatial_control_id(node_id: NodeId, parameter: &str) -> egui::Id {
+        egui::Id::new(("onscreen-point", node_id, parameter))
     }
 
     fn spatial_control_screen_point(destination: Rect, scale: f32, coordinates: [f32; 2], normalized: bool) -> Pos2 {
@@ -4311,7 +4317,7 @@ impl ComposeCraftApp {
                     if let Some(gizmo) = control.gizmo.filter(|gizmo| gizmo.layer == OnscreenGizmoLayer::Below) {
                         Self::paint_onscreen_gizmo(ui.painter(), point, color, gizmo);
                     }
-                    let response = ui.interact(Rect::from_center_size(point, Vec2::splat(22.0)), egui::Id::unique(("onscreen-point", node_id, control.parameter.as_str())), Sense::click_and_drag());
+                    let response = ui.interact(Rect::from_center_size(point, Vec2::splat(22.0)), Self::spatial_control_id(node_id, control.parameter.as_str()), Sense::click_and_drag());
                     if let Some(gizmo) = control.gizmo.filter(|gizmo| gizmo.layer == OnscreenGizmoLayer::Above) {
                         Self::paint_onscreen_gizmo(ui.painter(), point, color, gizmo);
                     }
@@ -7100,6 +7106,9 @@ mod point_control_r114_tests {
     fn symmetry_and_line_expose_two_point_handles() {
         assert_eq!(NodeOp::symmetry_default().onscreen_controls().len(), 2);
         assert_eq!(NodeOp::line_default().onscreen_controls().len(), 2);
+        assert_eq!(ComposeCraftApp::spatial_control_id(6, "center"), ComposeCraftApp::spatial_control_id(6, "center"));
+        assert_ne!(ComposeCraftApp::spatial_control_id(6, "center"), ComposeCraftApp::spatial_control_id(6, "axis"));
+        assert_ne!(ComposeCraftApp::spatial_control_id(6, "center"), ComposeCraftApp::spatial_control_id(7, "center"));
     }
 }
 

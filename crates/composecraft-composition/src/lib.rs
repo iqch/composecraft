@@ -240,6 +240,11 @@ impl StreamingSource {
         }
     }
 
+    /// Current immutable host source snapshot, for the inspector only.
+    pub fn native_curve_snapshot(&self) -> Option<Arc<Vec<CurveFile>>> {
+        self.state.lock().ok()?.native_curves.as_ref().map(Arc::clone)
+    }
+
     pub fn push_native_curves(&self, revision: u64, frame: i32, curves: Arc<Vec<CurveFile>>) -> Result<bool, String> {
         if curves.len() > MAX_CURVE_BUNDLES { return Err("too many native curves".into()); }
         for file in curves.iter() { file.validate().map_err(|error| error.to_string())?; }

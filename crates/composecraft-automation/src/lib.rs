@@ -391,9 +391,9 @@ impl Controller {
             serde_json::from_value::<Graph>(incoming).map_err(|error| format!("invalid Composition graph: {error}"))?
         };
         graph.validate().map_err(|error| error.to_string())?;
-        let reader = match graph.nodes().iter().find(|node| node.name == "PHC_LAYER" && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput | NodeOp::ExternalSource)) {
+        let reader = match graph.nodes().iter().find(|node| node.name == "PHC_LAYER" && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput | NodeOp::ExternalSource { .. })) {
             Some(node) => node.id,
-            None => graph.add(NodeOp::ExternalSource, "PHC_LAYER").map_err(|error| error.to_string())?,
+            None => graph.add(NodeOp::ExternalSource { excluded: Vec::new() }, "PHC_LAYER").map_err(|error| error.to_string())?,
         };
         let writer = match graph.nodes().iter().find(|node| node.name == "PHC_RESULT" && matches!(node.op, NodeOp::Write { .. })) {
             Some(node) => node.id,
@@ -531,7 +531,7 @@ impl Controller {
     }
 
     pub fn attach_effect_boundaries(&mut self) -> Result<(), String> {
-        let reader = self.graph.nodes().iter().find(|node| node.name == "AC_LAYER" && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput | NodeOp::ExternalSource)).ok_or("AC_LAYER Reader is missing")?.id;
+        let reader = self.graph.nodes().iter().find(|node| node.name == "AC_LAYER" && matches!(node.op, NodeOp::Read { .. } | NodeOp::ImageInput | NodeOp::ExternalSource { .. })).ok_or("AC_LAYER Reader is missing")?.id;
         let writer = self.graph.nodes().iter().find(|node| node.name == "AC_RESULT" && matches!(node.op, NodeOp::Write { .. } | NodeOp::Output)).ok_or("AC_RESULT Writer is missing")?.id;
         self.composition_nodes = Some((reader, writer));
         Ok(())
@@ -1116,13 +1116,16 @@ impl Controller {
                 let original = self.graph.node(source).cloned().ok_or(format!("missing node {source}"))?;
                 let original_disabled = original.disabled;
                 let name = format!("{} Copy", original.name);
-                let id = self.graph.add(original.op, name).map_err(|e| e.to_string())?;
+                let id = self.graph.add(original.op.clone(), name).map_err(|e| e.to_string())?;
+                let mut parameter_state = original.clone();
+                parameter_state.id = id;
+                self.graph.replace_parameter_state(parameter_state).map_err(|error| error.to_string())?;
                 self.graph.set_style(id, original.description, original.color).map_err(|e| e.to_string())?;
                 for (index, upstream) in original.inputs.iter().enumerate() {
                     if let Some(from) = upstream { self.graph.connect_output(*from, original.input_outputs.get(index).copied().unwrap_or(0), id, index).map_err(|e| e.to_string())?; }
                 }
                 self.graph.set_outputs(id, original.outputs).map_err(|error| error.to_string())?;
-                for (parameter, binding) in original.bindings { self.graph.set_binding(id, &parameter, &binding).map_err(|error| error.to_string())?; }
+                if let Some(origin) = original.reference { self.graph.assign_reference(id, origin).map_err(|error| error.to_string())?; }
                 self.graph.set_disabled(id, original_disabled).map_err(|error| error.to_string())?;
                 if let Some(ui_state) = self.ui_state.as_object_mut() {
                     for key in ["ports", "positions"] {
@@ -1397,6 +1400,50 @@ fn run_queue(graph: Graph, settings: ProjectSettings, queue: Arc<Mutex<RenderQue
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplication_keeps_authored_bindings_and_animation_for_node_families() {
+        let mut controller = Controller::new();
+        let operations = [
+            NodeOp::pattern_default(),
+            NodeOp::vector_field_default(),
+            NodeOp::AnimCurve { time: 0.0, splines: vec![composition_core::AnimSpline::default()] },
+            NodeOp::Exposure { stops: 1.0 },
+            NodeOp::merge_default(),
+            NodeOp::channel_math_default(),
+            NodeOp::grade_default(),
+            NodeOp::color_correct_default(),
+            NodeOp::displace_default(),
+            NodeOp::fit_default(),
+            NodeOp::pan_default(),
+            NodeOp::crop_default(),
+            NodeOp::shape_default(),
+            NodeOp::ramp_default(),
+            NodeOp::poly_curve_default(),
+            NodeOp::curve_region_default(),
+            NodeOp::sdf_meta_default(),
+        ];
+        for (index, operation) in operations.into_iter().enumerate() {
+            let id = controller.graph.add(operation, format!("Case {index}")).unwrap();
+            if controller.graph.node(id).unwrap().bindings.contains_key("time") {
+                controller.execute("graph.binding.set", &json!({ "id": id, "name": "time", "binding": "" })).unwrap();
+            }
+            if let Some((parameter, value)) = controller.graph.node(id).unwrap().parameter_values_at(1).into_iter().find(|(_, value)| composition_core::bindable(value)) {
+                let original = controller.graph.node(id).unwrap().with_keyframe_value(&parameter, value, 7).unwrap();
+                controller.graph.replace_parameter_state(original).unwrap();
+            }
+            let original = controller.graph.node(id).unwrap().clone();
+            let copy_id = controller.execute("graph.duplicate", &json!({ "id": id })).unwrap()["id"].as_u64().unwrap();
+            let copy = controller.graph.node(copy_id).unwrap();
+            assert_eq!(copy.bindings, original.bindings, "bindings changed on duplicate of {index}");
+            assert_eq!(copy.animation, original.animation, "animation changed on duplicate of {index}");
+            assert_eq!(copy.op, original.op, "operation changed on duplicate of {index}");
+            let exported = controller.execute("graph.export", &Value::Null).unwrap();
+            controller.execute("graph.import", &json!({ "graph": exported })).unwrap();
+            assert_eq!(controller.graph.node(copy_id).unwrap().bindings, original.bindings, "bindings restored on import of {index}");
+            assert_eq!(controller.graph.node(copy_id).unwrap().animation, original.animation, "animation changed on import of {index}");
+        }
+    }
 
     #[test]
     fn tweak_preview_commit_and_clear_are_host_transport_events() {
@@ -1845,7 +1892,7 @@ mod composition_session_tests {
         let reader = info["reader"].as_u64().unwrap();
         let writer = info["writer"].as_u64().unwrap();
         let viewer = info["viewer"].as_u64().unwrap();
-        assert!(matches!(controller.graph().node(reader).unwrap().op, NodeOp::ExternalSource));
+        assert!(matches!(controller.graph().node(reader).unwrap().op, NodeOp::ExternalSource { .. }));
         assert_eq!(controller.graph().node(reader).unwrap().outputs.len(), 3);
         assert_eq!(controller.graph().node(reader).unwrap().outputs[0].name, "Raster + Curves");
         assert_eq!(controller.graph().node(reader).unwrap().outputs[1].name, "Raster");

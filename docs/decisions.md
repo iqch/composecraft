@@ -187,3 +187,7 @@ Expose the same public menu methods and PySide window helper names as AniCraft u
 ## 2026-12-04 — Remove separate node catalog and simplify categories
 
 **Decision:** No separate static Node Catalog window. The graph context menus and Tab search use the same built-in node definitions. Image owns Pan and Merge, Other owns AnimCurve and ExternalSource. There is no empty Merge category. Keep OpenFX Browser for installed plug-in discovery. The old reference-only plug-in inventory is not part of the GUI or compiled application.
+
+## 2026-12-06 — CORE-R26 Merge and ChannelMath
+
+**Decision:** Keep RGB/alpha compositing and per-channel operations exclusively in Craft Compositor; ComposeCraft only presents NodeOp parameters. ChannelMath has A, B and Mask inputs; all RGBA operations are independent, with an optional source-space mask. Multiply must multiply alpha and premultiplied RGB. On Top is A-over-B color confined to A alpha. Existing Mix continues interpolating against B. Validation and Git dependency refresh are required before accepting the ComposeCraft R108 candidate.

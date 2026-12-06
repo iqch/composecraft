@@ -120,6 +120,24 @@ mod tests {
     }
 
     #[test]
+    fn pasted_unbound_time_does_not_restore_default_and_carries_animation() {
+        for op in [NodeOp::pattern_default(), NodeOp::vector_field_default(), NodeOp::AnimCurve { time: 0.0, splines: vec![] }] {
+            let mut graph = Graph::new();
+            let original_id = graph.add(op, "Animated Source").unwrap();
+            graph.set_binding(original_id, "time", "").unwrap();
+            let original = graph.node(original_id).unwrap().with_keyframe_value("time", serde_json::json!(9.0), 9).unwrap();
+            graph.replace_parameter_state(original.clone()).unwrap();
+            let new_id = paste_nodes(&mut graph, &[original.clone()]).unwrap()[0].1;
+            assert!(graph.node(new_id).unwrap().bindings.is_empty());
+            assert_eq!(graph.node(new_id).unwrap().animation, original.animation);
+            let saved = serde_json::to_value(&graph).unwrap();
+            let loaded: Graph = serde_json::from_value(saved).unwrap();
+            assert!(loaded.node(new_id).unwrap().bindings.is_empty());
+            assert_eq!(loaded.node(new_id).unwrap().animation, original.animation);
+        }
+    }
+
+    #[test]
     fn invalid_batch_delete_is_atomic() {
         let mut graph = Graph::new();
         let a = graph.add(NodeOp::Invert, "First").unwrap();

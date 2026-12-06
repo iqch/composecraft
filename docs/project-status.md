@@ -1,3 +1,5 @@
+- 2026-12-06 / R108 candidate: `ChannelMath` Image node integrated with 3 inputs, independent RGBA modes and mask settings; Merge On Top exposed. Requires CORE-R26 on Git main and lockfile refresh before build. See [R108 progress](progress/2026-12-06-composecraft-r108-channel-math-merge.md).
+
 ## 2026-12-04 — ComposeCraft R103 document metadata (prepared)
 
 In-process Python document metadata now follows AniCraft's `get_metadata()`, `set_metadata(value)`, and `update_metadata(dict)` contract and persists in project JSON as `user_metadata`. The Controller owns the data and exposes the same commands to GUI/Python/headless clients; undo/redo, dirty tracking and document snapshots cover it. It is not a rendering input and does not invalidate raster caches. Rust/Cargo and Windows GUI validation are pending; see `docs/progress/2026-12-04-composecraft-r103-document-metadata.md`.

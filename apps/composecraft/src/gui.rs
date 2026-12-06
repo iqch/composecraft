@@ -419,6 +419,7 @@ struct ComposeCraftApp {
     find_text: String,
     viewer_node: Option<NodeId>,
     temporary_viewer: Option<TemporaryViewer>,
+    last_spatial_preview: Option<NodeId>,
     viewer_channels: &'static str,
     viewer_fit: bool,
     viewer_zoom: f32,
@@ -597,6 +598,7 @@ impl ComposeCraftApp {
             find_text: String::new(),
             viewer_node: None,
             temporary_viewer: None,
+            last_spatial_preview: None,
             viewer_channels,
             viewer_fit: true,
             viewer_zoom: 1.0,
@@ -741,6 +743,25 @@ impl ComposeCraftApp {
 
     fn snapshot(&self) -> Graph {
         self.controller.lock().expect("controller lock").scoped_graph(&self.container_path).unwrap_or_default()
+    }
+
+    /// The viewer must show the same raster that the spatial handles edit.
+    /// Otherwise a selected, unconnected Line can display valid handles over
+    /// another branch's transparent image, appearing to do nothing.
+    fn unviewed_spatial_source(graph: &Graph, selected: Option<NodeId>, viewer: Option<NodeId>) -> Option<NodeId> {
+        let source = selected?;
+        let node = graph.node(source)?;
+        if node.disabled || !matches!(node.op, NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Line { .. }) { return None; }
+        if let Some(viewer) = viewer {
+            let mut pending = vec![viewer];
+            let mut seen = HashSet::new();
+            while let Some(id) = pending.pop() {
+                if !seen.insert(id) { continue; }
+                if id == source { return None; }
+                if let Some(node) = graph.node(id) { pending.extend(node.inputs.iter().flatten().copied()); }
+            }
+        }
+        Some(source)
     }
 
     fn container_scope_key(&self) -> String {
@@ -969,6 +990,7 @@ impl ComposeCraftApp {
         self.root_positions.clear();
         self.root_ports.clear();
         self.temporary_viewer = None;
+        self.last_spatial_preview = None;
         self.node_positions.clear();
         self.node_ports.clear();
         self.onscreen_slider_positions.clear();
@@ -1939,18 +1961,36 @@ impl ComposeCraftApp {
     }
 
     fn update_remote_viewer(&mut self, ctx: &egui::Context) {
-        let source = self.effect_session.as_ref().and_then(EffectFileSession::raster_path);
-        let output = self.temporary_viewer.as_ref().map(|temporary| temporary.viewer).or(self.remote_selected_viewer);
-        let (Some(source), Some(output)) = (source, output) else { self.cancel_viewer_render(); return; };
+        let source = self.effect_session.as_ref().and_then(EffectFileSession::raster_path).map(|path| path.to_path_buf());
+        let base_graph = self.temporary_viewer.as_ref().map(|temporary| temporary.graph.clone()).unwrap_or_else(|| self.snapshot());
+        let spatial_source = if self.temporary_viewer.is_none() { Self::unviewed_spatial_source(&base_graph, self.selected, self.remote_selected_viewer) } else { None };
+        let spatial_preview = spatial_source.and_then(|id| TemporaryViewer::new(&base_graph, id, None, None, [0, 0], None, String::new(), self.timeline_channel.frame(), true).ok());
+        let spatial_id = spatial_preview.as_ref().map(|preview| preview.source);
+        if self.last_spatial_preview != spatial_id {
+            self.last_spatial_preview = spatial_id;
+            self.cancel_viewer_render();
+            self.dirty = true;
+        }
+        let output = spatial_preview.as_ref().map(|preview| preview.viewer).or_else(|| self.temporary_viewer.as_ref().map(|temporary| temporary.viewer)).or(self.remote_selected_viewer);
+        let (Some(source), Some(output)) = (source, output) else {
+            self.cancel_viewer_render();
+            if self.remote_selected_viewer.is_none() && self.temporary_viewer.is_none() {
+                self.preview = self.remote_source_preview.clone();
+                self.viewer_dimensions = self.remote_source_size;
+                self.viewer_source_area = None;
+                self.dirty = false;
+            }
+            return;
+        };
         let revision = self.controller.lock().expect("controller lock").graph_render_revision();
         if revision != self.last_graph_revision { self.last_graph_revision = revision; self.dirty = true; }
         if !self.dirty { self.poll_viewer_render(ctx); return; }
-        let mut original = self.temporary_viewer.as_ref().map(|temporary| temporary.graph.clone()).unwrap_or_else(|| self.snapshot());
+        let mut original = spatial_preview.map(|preview| preview.graph).unwrap_or(base_graph);
         let frame = self.timeline_channel.frame();
         let render_frame = self.render_frame_for_timeline(frame);
         let fields = self.controller.lock().expect("controller lock").graph().context_fields().clone();
         if let Ok(context) = composition_core::ContextNode::new(frame,self.timeline_channel.time(),fields) { original.set_context_override(context); }
-        let graph = match Self::remote_preview_graph(&original, source) {
+        let graph = match Self::remote_preview_graph(&original, &source) {
             Ok(graph) => graph,
             Err(error) => { self.cancel_viewer_render(); self.status = format!("Remote Viewer: {error}"); return; }
         };
@@ -2000,7 +2040,7 @@ impl ComposeCraftApp {
                     self.drawing_crop_cache = None;
                     self.cancel_thumbnail_render();
                     self.thumbnail_keys.clear();
-                    if self.remote_selected_viewer.is_none() && self.temporary_viewer.is_none() {
+                    if self.remote_selected_viewer.is_none() && self.temporary_viewer.is_none() && self.selected.is_none() {
                         self.preview = Some(texture);
                         self.viewer_dimensions = [width, height];
                         self.viewer_source_area = None;
@@ -2017,12 +2057,24 @@ impl ComposeCraftApp {
             return;
         }
         if self.composition_mode { return; }
+        // Only clone the graph for spatial controls, not for every normal Viewer repaint.
+        let spatial_candidate = self.temporary_viewer.is_none() && self.selected.is_some_and(|id| {
+            if !self.container_path.is_empty() { true } else {
+                self.controller.lock().expect("controller lock").graph().node(id).is_some_and(|node| matches!(node.op, NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Line { .. }))
+            }
+        });
+        let spatial_graph = spatial_candidate.then(|| self.snapshot());
+        let spatial_source = spatial_graph.as_ref().and_then(|graph| {
+            let active_viewer = self.viewer_node.filter(|id| graph.node(*id).is_some()).or_else(|| graph.nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer)).map(|node| node.id));
+            Self::unviewed_spatial_source(graph, self.selected, active_viewer)
+        });
+        let spatial_preview = spatial_source.and_then(|source| spatial_graph.as_ref().and_then(|graph| TemporaryViewer::new(graph, source, None, None, [0, 0], None, String::new(), self.timeline_channel.frame(), true).ok()));
         let (revision, graph_revision, output_key) = {
             let controller = self.controller.lock().expect("controller lock");
             if controller.render_running() { ctx.request_repaint_after(Duration::from_millis(100)); }
             let output = self.viewer_node.filter(|id| controller.graph().node(*id).is_some()).or_else(|| controller.graph().nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer)).map(|node| node.id));
-            let output_key = output.map(|id| controller.output_dependency_key(id)).unwrap_or_default();
-            let revision = output.map(|id| controller.output_preview_revision(id)).unwrap_or(0);
+            let output_key = spatial_preview.as_ref().map(|preview| controller.transient_output_dependency_key(&preview.graph, preview.viewer)).unwrap_or_else(|| output.map(|id| controller.output_dependency_key(id)).unwrap_or_default());
+            let revision = if spatial_preview.is_some() { 0 } else { output.map(|id| controller.output_preview_revision(id)).unwrap_or(0) };
             (revision, controller.graph_render_revision(), output_key)
         };
         if graph_revision != self.last_graph_revision {
@@ -2049,7 +2101,7 @@ impl ComposeCraftApp {
         self.dirty = false;
         let graph = self.snapshot();
         let trace_ofx = self.show_diagnostics && self.diagnostics.trace_ofx();
-        let output = self.temporary_viewer.as_ref().map(|temporary| temporary.viewer).or_else(|| self.viewer_node.filter(|id| graph.node(*id).is_some())).or_else(|| graph.nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer)).map(|node| node.id)).or_else(|| graph.nodes().iter().find(|node| matches!(node.op, NodeOp::Output)).map(|node| node.id));
+        let output = spatial_preview.as_ref().map(|preview| preview.viewer).or_else(|| self.temporary_viewer.as_ref().map(|temporary| temporary.viewer)).or_else(|| self.viewer_node.filter(|id| graph.node(*id).is_some())).or_else(|| graph.nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer)).map(|node| node.id)).or_else(|| graph.nodes().iter().find(|node| matches!(node.op, NodeOp::Output)).map(|node| node.id));
         let Some(output) = output else { return; };
         let evaluation = EvaluationContext::at_frame(self.timeline_channel.frame());
         let time = self.timeline_channel.time();
@@ -2064,9 +2116,9 @@ impl ComposeCraftApp {
             }
             ViewerRenderPermission::Run => {}
         }
-        let writer_preview_ready = self.temporary_viewer.is_some() || self.controller.lock().expect("controller lock").viewer_has_writer_preview_data(output, evaluation.frame);
+        let writer_preview_ready = spatial_preview.is_some() || self.temporary_viewer.is_some() || self.controller.lock().expect("controller lock").viewer_has_writer_preview_data(output, evaluation.frame);
         if trace_ofx {
-            let diagnostic_graph = self.temporary_viewer.as_ref().map(|temporary| &temporary.graph).unwrap_or(&graph);
+            let diagnostic_graph = spatial_preview.as_ref().map(|preview| &preview.graph).or_else(|| self.temporary_viewer.as_ref().map(|temporary| &temporary.graph)).unwrap_or(&graph);
             let mut reachable = Vec::new();
             let mut seen = HashSet::new();
             let mut pending = vec![output];
@@ -2082,8 +2134,12 @@ impl ComposeCraftApp {
         }
         let (mut render_graph, settings, workers) = {
             let controller = self.controller.lock().expect("controller lock");
-            (if controller.has_pending_tweaks() && self.temporary_viewer.is_none() { controller.preview_graph(evaluation.frame).unwrap_or_else(|_| controller.graph().clone()) }
-             else { self.temporary_viewer.as_ref().map(|temporary| temporary.graph.clone()).unwrap_or_else(|| controller.graph().clone()) }, controller.settings().clone(), controller.render_workers())
+            (if controller.has_pending_tweaks() && self.temporary_viewer.is_none() {
+                let tweaked = controller.preview_graph(evaluation.frame).unwrap_or_else(|_| controller.graph().clone());
+                if let Some(source) = spatial_source {
+                    TemporaryViewer::new(&tweaked, source, None, None, [0, 0], None, String::new(), evaluation.frame, true).map(|preview| preview.graph).unwrap_or(tweaked)
+                } else { tweaked }
+             } else { spatial_preview.as_ref().map(|preview| preview.graph.clone()).or_else(|| self.temporary_viewer.as_ref().map(|temporary| temporary.graph.clone())).unwrap_or_else(|| controller.graph().clone()) }, controller.settings().clone(), controller.render_workers())
         };
         // Preserve the shared live Writer-preview executor and subscriptions. Its
         // actual Writer computation runs off the GUI thread in the Controller.
@@ -2097,7 +2153,7 @@ impl ComposeCraftApp {
             }
         }
         let pending_tweaks = self.controller.lock().expect("controller lock").has_pending_tweaks();
-        if pending_tweaks || fractional || self.temporary_viewer.is_some() || composecraft_runtime::io_pipeline::connected_writer(&render_graph, output).is_none() {
+        if pending_tweaks || fractional || spatial_preview.is_some() || self.temporary_viewer.is_some() || composecraft_runtime::io_pipeline::connected_writer(&render_graph, output).is_none() {
             let channels = self.viewer_channels;
             let frame = evaluation.frame;
             self.viewer_job = Some(ViewerJob { output, frame, key: attempt_key, trace: trace_ofx, remote: false, live_writer: false });
@@ -3671,7 +3727,7 @@ impl ComposeCraftApp {
     }
 
     fn spatial_control_id(node_id: NodeId, parameter: &str) -> egui::Id {
-        egui::Id::new(("onscreen-point", node_id, parameter))
+        egui::Id::unique(("onscreen-point", node_id, parameter))
     }
 
     fn spatial_control_screen_point(destination: Rect, scale: f32, coordinates: [f32; 2], normalized: bool) -> Pos2 {
@@ -3834,6 +3890,7 @@ impl ComposeCraftApp {
             fields.insert(parameter.to_owned(), value.clone());
         }
         if self.command("graph.set_op", json!({ "id": node_id, "op": operation })).is_some() {
+            self.dirty = true;
             if let Some(state) = &mut self.onscreen_drag {
                 if state.node == node_id && state.parameter == parameter { state.expected = value; }
             }
@@ -4519,6 +4576,9 @@ impl ComposeCraftApp {
             let active_viewer = graph.nodes().iter().filter(|node| matches!(node.op, NodeOp::Viewer)).position(|node| self.viewer_node == Some(node.id)).map(|index| index + 1).unwrap_or(1);
             if let Some(temporary) = self.temporary_viewer.as_ref() {
                 ui.strong(format!("V Preview: {} #{}", temporary.source_name, temporary.source));
+            } else if let Some((id, name)) = Self::unviewed_spatial_source(&graph, self.selected, if self.effect_session.is_some() { self.remote_selected_viewer } else { self.viewer_node.or_else(|| graph.nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer)).map(|node| node.id)) })
+                .and_then(|id| graph.node(id).map(|node| (id, node.name.clone()))) {
+                ui.strong(format!("Spatial Preview: {name} #{id}"));
             } else if self.effect_session.is_some() {
                 if ui.selectable_label(self.remote_selected_viewer.is_none(), "Img").clicked() {
                     self.remote_selected_viewer = None;
@@ -7109,6 +7169,45 @@ mod point_control_r114_tests {
         assert_eq!(ComposeCraftApp::spatial_control_id(6, "center"), ComposeCraftApp::spatial_control_id(6, "center"));
         assert_ne!(ComposeCraftApp::spatial_control_id(6, "center"), ComposeCraftApp::spatial_control_id(6, "axis"));
         assert_ne!(ComposeCraftApp::spatial_control_id(6, "center"), ComposeCraftApp::spatial_control_id(7, "center"));
+    }
+
+    #[test]
+    fn transparent_background_line_renders_visible_pixels_through_viewer() {
+        let mut graph = Graph::new();
+        let source = graph.add(NodeOp::Background { rgba: [0.0; 4], width: 64, height: 48 }, "Background").unwrap();
+        let mut operation = NodeOp::line_default();
+        if let NodeOp::Line { first, second, first_name, second_name, width, .. } = &mut operation {
+            *first = [10.0, 24.0];
+            *second = [54.0, 24.0];
+            *width = 8.0;
+            first_name.clear();
+            second_name.clear();
+        }
+        let line = graph.add(operation, "Line").unwrap();
+        let viewer = graph.add(NodeOp::Viewer, "Viewer").unwrap();
+        graph.connect(source, line, 0).unwrap();
+        graph.connect(line, viewer, 0).unwrap();
+        let settings = composecraft_runtime::ProjectSettings { width: 64, height: 48, ..Default::default() };
+        let (frame, _) = render_preview_snapshot(&graph, &settings, viewer, 1, 1, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        assert!(frame.pixel(32, 24).unwrap().rgba[3] > 0.99, "Line must paint over transparent Background");
+        assert!(frame.pixel(32, 5).unwrap().rgba[3] < 0.001, "Line must not paint outside its stroke");
+    }
+
+    #[test]
+    fn selected_spatial_node_auto_previews_only_if_not_in_viewer_branch() {
+        let mut graph = Graph::new();
+        let source = graph.add(NodeOp::Background { rgba: [0.0; 4], width: 1920, height: 1080 }, "Background").unwrap();
+        let line = graph.add(NodeOp::line_default(), "Line").unwrap();
+        let symmetry = graph.add(NodeOp::symmetry_default(), "Symmetry").unwrap();
+        let points = graph.add(NodeOp::four_points_default(), "4Points").unwrap();
+        let viewer = graph.add(NodeOp::Viewer, "Viewer").unwrap();
+        graph.connect(source, line, 0).unwrap();
+        graph.connect(line, viewer, 0).unwrap();
+        assert_eq!(ComposeCraftApp::unviewed_spatial_source(&graph, Some(line), Some(viewer)), None);
+        assert_eq!(ComposeCraftApp::unviewed_spatial_source(&graph, Some(symmetry), Some(viewer)), Some(symmetry));
+        assert_eq!(ComposeCraftApp::unviewed_spatial_source(&graph, Some(points), Some(viewer)), Some(points));
+        assert_eq!(ComposeCraftApp::unviewed_spatial_source(&graph, Some(line), None), Some(line));
+        assert_eq!(ComposeCraftApp::unviewed_spatial_source(&graph, Some(source), Some(viewer)), None);
     }
 }
 

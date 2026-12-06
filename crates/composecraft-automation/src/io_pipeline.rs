@@ -158,6 +158,29 @@ mod tests {
     use composition_core::{BoundaryMode, RasterFormat};
 
     #[test]
+    fn viewer_displays_line_instead_of_only_the_red_background() {
+        let mut graph = Graph::new();
+        let background = graph.add(NodeOp::Background { rgba: [1.0, 0.0, 0.0, 1.0], width: 64, height: 48 }, "Background").unwrap();
+        let mut op = NodeOp::line_default();
+        if let NodeOp::Line { first, second, first_name, second_name, width, .. } = &mut op {
+            *first = [10.0, 30.0];
+            *second = [54.0, 18.0];
+            *width = 10.0;
+            first_name.clear();
+            second_name.clear();
+        }
+        let line = graph.add(op, "Line").unwrap();
+        let viewer = graph.add(NodeOp::Viewer, "Viewer").unwrap();
+        graph.connect(background, line, 0).unwrap();
+        graph.connect(line, viewer, 0).unwrap();
+        let settings = ProjectSettings { width: 64, height: 48, ..Default::default() };
+        let (executor, prepared) = executor(&graph, &settings, viewer, 1, ExecutionContext::Preview).unwrap();
+        let frame = display(executor.as_ref(), &graph, viewer, 1, prepared.as_ref()).unwrap();
+        let center = frame.pixel(32, 24).unwrap().straight();
+        assert!(center[0] > 0.98 && center[1] > 0.98 && center[2] > 0.98 && center[3] > 0.98, "Line is missing in the actual Viewer pipeline: {center:?}");
+    }
+
+    #[test]
     fn pan_input_size_is_independent_of_writer_output_size() {
         let mut graph = Graph::new();
         let input = graph.add(NodeOp::Background { rgba: [0.0, 0.0, 0.0, 1.0], width: 640, height: 360 }, "Input").unwrap();

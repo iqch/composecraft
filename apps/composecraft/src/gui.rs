@@ -8,7 +8,7 @@ use render_server::RenderServer;
 use crate::GuiOptions;
 use crate::composition::CompositionRuntime;
 use crate::fx_session::EffectFileSession;
-use crate::diagnostics::{Diagnostics, REVISION};
+use crate::diagnostics::{Diagnostics, title_revision_suffix};
 use crate::icon_assets::IconAssets;
 use composecraft_automation::application_settings;
 #[path = "ofx_browser.rs"]
@@ -291,7 +291,7 @@ pub fn start(options: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
     let viewport = if options.wants_topmost() { viewport.with_always_on_top() } else { viewport };
     let native_options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
-        &format!("ComposeCraft GUI [{REVISION}]"),
+        &format!("ComposeCraft GUI{}", title_revision_suffix()),
         native_options,
         Box::new(move |cc| Ok(Box::new(ComposeCraftApp::new(cc, Arc::clone(&controller), options.clone())))),
     )?;
@@ -700,7 +700,7 @@ impl ComposeCraftApp {
             let modified = self.controller.lock().expect("controller lock").is_dirty();
             format!("{}{} — ComposeCraft GUI", filename, if modified { " *" } else { "" })
         };
-        let title = format!("{title} [{REVISION}]");
+        let title = format!("{title}{}", title_revision_suffix());
         if title != self.window_title {
             self.window_title = title.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
@@ -745,23 +745,10 @@ impl ComposeCraftApp {
         self.controller.lock().expect("controller lock").scoped_graph(&self.container_path).unwrap_or_default()
     }
 
-    /// The viewer must show the same raster that the spatial handles edit.
-    /// Otherwise a selected, unconnected Line can display valid handles over
-    /// another branch's transparent image, appearing to do nothing.
-    fn unviewed_spatial_source(graph: &Graph, selected: Option<NodeId>, viewer: Option<NodeId>) -> Option<NodeId> {
-        let source = selected?;
-        let node = graph.node(source)?;
-        if node.disabled || !matches!(node.op, NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Line { .. }) { return None; }
-        if let Some(viewer) = viewer {
-            let mut pending = vec![viewer];
-            let mut seen = HashSet::new();
-            while let Some(id) = pending.pop() {
-                if !seen.insert(id) { continue; }
-                if id == source { return None; }
-                if let Some(node) = graph.node(id) { pending.extend(node.inputs.iter().flatten().copied()); }
-            }
-        }
-        Some(source)
+    fn selected_spatial_source(graph: &Graph, selected: Option<NodeId>) -> Option<NodeId> {
+        let id = selected?;
+        let node = graph.node(id)?;
+        (!node.disabled && matches!(node.op, NodeOp::Line { .. } | NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. })).then_some(id)
     }
 
     fn container_scope_key(&self) -> String {
@@ -1963,7 +1950,7 @@ impl ComposeCraftApp {
     fn update_remote_viewer(&mut self, ctx: &egui::Context) {
         let source = self.effect_session.as_ref().and_then(EffectFileSession::raster_path).map(|path| path.to_path_buf());
         let base_graph = self.temporary_viewer.as_ref().map(|temporary| temporary.graph.clone()).unwrap_or_else(|| self.snapshot());
-        let spatial_source = if self.temporary_viewer.is_none() { Self::unviewed_spatial_source(&base_graph, self.selected, self.remote_selected_viewer) } else { None };
+        let spatial_source = if self.temporary_viewer.is_none() { Self::selected_spatial_source(&base_graph, self.selected) } else { None };
         let spatial_preview = spatial_source.and_then(|id| TemporaryViewer::new(&base_graph, id, None, None, [0, 0], None, String::new(), self.timeline_channel.frame(), true).ok());
         let spatial_id = spatial_preview.as_ref().map(|preview| preview.source);
         if self.last_spatial_preview != spatial_id {
@@ -2065,8 +2052,7 @@ impl ComposeCraftApp {
         });
         let spatial_graph = spatial_candidate.then(|| self.snapshot());
         let spatial_source = spatial_graph.as_ref().and_then(|graph| {
-            let active_viewer = self.viewer_node.filter(|id| graph.node(*id).is_some()).or_else(|| graph.nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer)).map(|node| node.id));
-            Self::unviewed_spatial_source(graph, self.selected, active_viewer)
+            Self::selected_spatial_source(graph, self.selected)
         });
         let spatial_preview = spatial_source.and_then(|source| spatial_graph.as_ref().and_then(|graph| TemporaryViewer::new(graph, source, None, None, [0, 0], None, String::new(), self.timeline_channel.frame(), true).ok()));
         let (revision, graph_revision, output_key) = {
@@ -4576,7 +4562,7 @@ impl ComposeCraftApp {
             let active_viewer = graph.nodes().iter().filter(|node| matches!(node.op, NodeOp::Viewer)).position(|node| self.viewer_node == Some(node.id)).map(|index| index + 1).unwrap_or(1);
             if let Some(temporary) = self.temporary_viewer.as_ref() {
                 ui.strong(format!("V Preview: {} #{}", temporary.source_name, temporary.source));
-            } else if let Some((id, name)) = Self::unviewed_spatial_source(&graph, self.selected, if self.effect_session.is_some() { self.remote_selected_viewer } else { self.viewer_node.or_else(|| graph.nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer)).map(|node| node.id)) })
+            } else if let Some((id, name)) = Self::selected_spatial_source(&graph, self.selected)
                 .and_then(|id| graph.node(id).map(|node| (id, node.name.clone()))) {
                 ui.strong(format!("Spatial Preview: {name} #{id}"));
             } else if self.effect_session.is_some() {
@@ -7194,21 +7180,18 @@ mod point_control_r114_tests {
     }
 
     #[test]
-    fn selected_spatial_node_auto_previews_only_if_not_in_viewer_branch() {
+    fn active_spatial_editor_previews_its_real_output_even_when_viewer_is_connected() {
         let mut graph = Graph::new();
-        let source = graph.add(NodeOp::Background { rgba: [0.0; 4], width: 1920, height: 1080 }, "Background").unwrap();
+        let background = graph.add(NodeOp::Background { rgba: [1.0, 0.0, 0.0, 1.0], width: 64, height: 48 }, "Background").unwrap();
         let line = graph.add(NodeOp::line_default(), "Line").unwrap();
-        let symmetry = graph.add(NodeOp::symmetry_default(), "Symmetry").unwrap();
-        let points = graph.add(NodeOp::four_points_default(), "4Points").unwrap();
         let viewer = graph.add(NodeOp::Viewer, "Viewer").unwrap();
-        graph.connect(source, line, 0).unwrap();
+        graph.connect(background, line, 0).unwrap();
         graph.connect(line, viewer, 0).unwrap();
-        assert_eq!(ComposeCraftApp::unviewed_spatial_source(&graph, Some(line), Some(viewer)), None);
-        assert_eq!(ComposeCraftApp::unviewed_spatial_source(&graph, Some(symmetry), Some(viewer)), Some(symmetry));
-        assert_eq!(ComposeCraftApp::unviewed_spatial_source(&graph, Some(points), Some(viewer)), Some(points));
-        assert_eq!(ComposeCraftApp::unviewed_spatial_source(&graph, Some(line), None), Some(line));
-        assert_eq!(ComposeCraftApp::unviewed_spatial_source(&graph, Some(source), Some(viewer)), None);
+        assert_eq!(ComposeCraftApp::selected_spatial_source(&graph, Some(line)), Some(line));
+        assert_eq!(ComposeCraftApp::selected_spatial_source(&graph, Some(viewer)), None);
     }
+
+
 }
 
 #[cfg(test)]

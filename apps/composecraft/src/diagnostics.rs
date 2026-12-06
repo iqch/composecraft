@@ -2,6 +2,13 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 pub const REVISION: &str = env!("COMPOSECRAFT_BUILD_REVISION");
+pub const CORE_COMMIT: &str = env!("COMPOSECRAFT_CORE_COMMIT");
+
+pub(crate) fn title_revision_suffix() -> String {
+    if std::env::var("COMPOSECRAFT_REVISION").is_ok_and(|value| value.trim().eq_ignore_ascii_case("ON")) {
+        format!(" [{REVISION}]")
+    } else { String::new() }
+}
 const LIMIT: usize = 2400;
 
 pub(crate) struct Diagnostics {
@@ -13,7 +20,7 @@ pub(crate) struct Diagnostics {
 impl Default for Diagnostics {
     fn default() -> Self {
         let mut result = Self { started: Instant::now(), lines: VecDeque::new(), trace_ofx: true };
-        result.push(format!("ComposeCraft source revision: {REVISION}; engine: {}; IPC schema: PHC v1; not a build timestamp", composecraft_runtime::SOURCE_REVISION));
+        result.push(format!("ComposeCraft source revision: {REVISION}; engine: {} (commit {}); IPC schema: PHC v1", composecraft_runtime::SOURCE_REVISION, CORE_COMMIT));
         result
     }
 }
@@ -43,7 +50,7 @@ impl Diagnostics {
             .resizable(true)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(format!("Revision: {REVISION}; engine: {}", composecraft_runtime::SOURCE_REVISION));
+                    ui.label(format!("Revision: {REVISION}; engine: {} (commit {})", composecraft_runtime::SOURCE_REVISION, CORE_COMMIT));
                     ui.checkbox(&mut self.trace_ofx, "Capture OFX");
                     if ui.button("Refresh Viewer").clicked() { refresh_viewer = true; }
                     if ui.button("Copy all").clicked() { ctx.copy_text(self.transcript()); }

@@ -55,7 +55,7 @@ const CREATE_NODE_TYPES: &[(&str, &str, &str)] = &[
     ("SDF Meta", "sdf_meta", "Draw"),
     ("Grade", "grade", "Clr"), ("ColorCorrect", "color_correct", "Clr"), ("Exposure", "exposure", "Clr"),
     ("Invert", "invert", "Clr"),
-    ("ExternalSource", "external_source", "Oth"), ("CurveSelect", "curve_select", "Oth"), ("AnimCurve", "anim_curve", "Oth"), ("Container", "container", "Oth"), ("Viewer", "viewer", "Oth"), ("Output", "output", "Oth"),
+    ("Push", "push", "Oth"), ("Pull", "pull", "Oth"), ("ExternalSource", "external_source", "Oth"), ("CurveSelect", "curve_select", "Oth"), ("AnimCurve", "anim_curve", "Oth"), ("Container", "container", "Oth"), ("Viewer", "viewer", "Oth"), ("Output", "output", "Oth"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1594,6 +1594,7 @@ impl ComposeCraftApp {
         let registry = composition_node_registry::NodeRegistry::builtin();
         let mut channels: std::collections::BTreeMap<String, &'static str> = registry.get(&node.op).and_then(|kernel| kernel.output_descriptions(node).get(index).cloned()).map(|output| output.channels.into_iter().filter_map(|channel| channel.contract.data_family().map(|family| (channel.name, family))).collect()).unwrap_or_default();
         let slot = if node.disabled { Some(0) } else { match &node.op {
+            NodeOp::Merge { operation: MergeOperation::Transient, .. } => Some(0),
             NodeOp::Merge { format_source, swap, .. } => Some(format_source.input_index() ^ (*swap as usize)),
             NodeOp::ChannelMath { .. } | NodeOp::RasterMix { .. } | NodeOp::ChannelShuffle { .. } | NodeOp::AlphaMult { .. } | NodeOp::Flip { .. } | NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Line { .. } => Some(0),
             NodeOp::Over => Some(1),
@@ -1675,6 +1676,7 @@ impl ComposeCraftApp {
         match op {
             NodeOp::Read { .. } | NodeOp::ExternalSource { .. } | NodeOp::Write { .. } => Color32::from_rgb(99, 93, 71),
             NodeOp::Merge { .. } | NodeOp::ChannelMath { .. } | NodeOp::RasterMix { .. } | NodeOp::Over => Color32::from_rgb(69, 106, 68),
+            NodeOp::Push { .. } | NodeOp::Pull { .. } => Color32::from_rgb(85, 89, 145),
             NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Pan { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } | NodeOp::ChannelShuffle { .. } | NodeOp::AlphaMult { .. } | NodeOp::Flip { .. } | NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Line { .. } => Color32::from_rgb(147, 98, 43),
             NodeOp::Background { .. } | NodeOp::Checkerboard { .. } | NodeOp::Pattern { .. } | NodeOp::VectorField { .. } | NodeOp::Solid { .. } | NodeOp::Fit { .. } | NodeOp::Shape { .. } | NodeOp::Ramp { .. } | NodeOp::PolyCurve { .. } | NodeOp::CurveRegion { .. } | NodeOp::SdfMeta { .. } => Color32::from_rgb(74, 80, 85),
             NodeOp::Viewer | NodeOp::Output => Color32::from_rgb(77, 84, 106),
@@ -3484,15 +3486,17 @@ impl ComposeCraftApp {
                 changed |= Self::mask_controls(ui, node.id, mask_channel, mask_invert, 3);
             }
             NodeOp::Merge { operation: mode, mix, format_source, swap } => {
-                changed |= ui.checkbox(swap, "Swap A/B").changed();
+                changed |= ui.add_enabled(*mode != MergeOperation::Transient, egui::Checkbox::new(swap, "Swap A/B")).changed();
                 ui.horizontal(|ui| {
                     ui.label("Operation");
-                    changed |= Self::enum_dropdown(ui, (node.id, "merge-op"), mode, &[("Over", MergeOperation::Over), ("On Top", MergeOperation::OnTop), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference)]);
+                    changed |= Self::enum_dropdown(ui, (node.id, "merge-op"), mode, &[("Over", MergeOperation::Over), ("On Top", MergeOperation::OnTop), ("Transient", MergeOperation::Transient), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference)]);
                 });
                 if *mode == MergeOperation::OnTop {
                     ui.weak("On Top: B over A, clipped by A alpha. Mix 0 = A; Mix 1 = B over A.");
+                } else if *mode == MergeOperation::Transient {
+                    ui.weak("Transient: pass all channels from A unchanged; evaluate B for side effects, then discard it.");
                 }
-                ui.horizontal(|ui| {
+                ui.add_enabled_ui(*mode != MergeOperation::Transient, |ui| { ui.horizontal(|ui| {
                     ui.label("Output Format From");
                     let choices = if *mode == MergeOperation::OnTop {
                         [("A (Matte/Base)", MergeFormatSource::A), ("B (Overlay)", MergeFormatSource::B)]
@@ -3500,8 +3504,8 @@ impl ComposeCraftApp {
                         [("A (Foreground)", MergeFormatSource::A), ("B (Background)", MergeFormatSource::B)]
                     };
                     changed |= Self::enum_dropdown(ui, (node.id, "merge-format"), format_source, &choices);
-                });
-                ui.horizontal(|ui| { ui.label("Mix"); changed |= ui.add(egui::Slider::new(mix, 0.0..=1.0)).changed(); });
+                }); });
+                ui.add_enabled_ui(*mode != MergeOperation::Transient, |ui| { ui.horizontal(|ui| { ui.label("Mix"); changed |= ui.add(egui::Slider::new(mix, 0.0..=1.0)).changed(); }); });
             }
             NodeOp::Viewer | NodeOp::Output => {
                 if matches!(&node.op, NodeOp::Viewer) {
@@ -3511,6 +3515,41 @@ impl ComposeCraftApp {
                 if ui.button("Show in Viewer").clicked() { self.viewer_node = Some(node.id); self.dirty = true; }
             }
             NodeOp::ImageInput => { ui.label("External input supplied by an application host."); }
+            NodeOp::Push { max_frames, fallback_frame } => {
+                ui.label("Push — frame-indexed packet cache (RAM only)");
+                ui.horizontal(|ui| {
+                    ui.label("Max frames");
+                    if Self::number_field(ui, (node.id, "push-frames"), max_frames) { *max_frames = (*max_frames).clamp(1, 512); changed = true; }
+                });
+                let mut enabled = fallback_frame.is_some();
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut enabled, "Force fallback on frame").changed() {
+                        *fallback_frame = if enabled { Some(self.timeline_channel.frame()) } else { None };
+                        changed = true;
+                    }
+                    if let Some(frame) = fallback_frame {
+                        changed |= Self::number_field(ui, (node.id, "push-fallback-frame"), frame);
+                    }
+                });
+                ui.weak("Source: saved under current frame and passed through. Fallback: used if Source is disconnected or the forced frame is requested. Cache is not saved to the project.");
+                ui.weak("Pull uses the Push node NAME, not its numeric node ID. Duplicate Push names are ambiguous.");
+            }
+            NodeOp::Pull { source, offset } => {
+                ui.label("Pull — read a named Push buffer at frame minus offset");
+                let names: Vec<_> = self.snapshot().nodes().iter().filter(|candidate| matches!(candidate.op, NodeOp::Push { .. })).map(|candidate| candidate.name.clone()).collect();
+                ui.horizontal(|ui| {
+                    ui.label("Push name");
+                    changed |= ui.text_edit_singleline(source).changed();
+                });
+                egui::ComboBox::from_id_salt((node.id, "pull-push-choice")).selected_text(if source.is_empty() { "Choose Push...".to_owned() } else { source.clone() }).show_ui(ui, |ui| {
+                    for name in &names { changed |= ui.selectable_value(source, name.clone(), name.as_str()).changed(); }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Frames back");
+                    if Self::number_field(ui, (node.id, "pull-offset"), offset) { *offset = (*offset).min(1_000_000); changed = true; }
+                });
+                ui.weak("Reads an already cached frame without evaluating Source. A missing frame uses that Push's Fallback input, or transparent raster when disconnected.");
+            }
             NodeOp::CurveSelect { excluded } => {
                 ui.label("CurveSelect — filter the incoming native curves by name");
                 let names = self.incoming_native_curve_names(node.inputs.first().copied().flatten());
@@ -3762,6 +3801,7 @@ impl ComposeCraftApp {
                 }
             }
             let index = match &node.op {
+                NodeOp::Merge { operation: MergeOperation::Transient, .. } if !node.disabled => 0,
                 NodeOp::Merge { format_source, swap, .. } if !node.disabled => format_source.input_index() ^ (*swap as usize),
                 NodeOp::ChannelMath { .. } | NodeOp::RasterMix { .. } if !node.disabled => 0,
                 NodeOp::Over if !node.disabled => 1,
@@ -4901,6 +4941,19 @@ impl ComposeCraftApp {
         }
     }
 
+    fn merge_operation_label(operation: MergeOperation) -> &'static str {
+        match operation {
+            MergeOperation::Over => "Over",
+            MergeOperation::OnTop => "On Top",
+            MergeOperation::Transient => "Transient",
+            MergeOperation::Behind => "Behind",
+            MergeOperation::Plus => "Plus",
+            MergeOperation::Multiply => "Multiply",
+            MergeOperation::Screen => "Screen",
+            MergeOperation::Difference => "Difference",
+        }
+    }
+
     fn node_kind(op: &NodeOp) -> &'static str {
         match op {
             NodeOp::Solid { .. } => "Solid",
@@ -4913,6 +4966,8 @@ impl ComposeCraftApp {
             NodeOp::ImageInput => "Image Input",
             NodeOp::ExternalSource { .. } => "ExternalSource",
             NodeOp::CurveSelect { .. } => "CurveSelect",
+            NodeOp::Push { .. } => "Push",
+            NodeOp::Pull { .. } => "Pull",
             NodeOp::Read { .. } => "Read",
             NodeOp::Exposure { .. } => "Exposure",
             NodeOp::AnimCurve { .. } => "AnimCurve",
@@ -5148,6 +5203,8 @@ impl ComposeCraftApp {
             "read" => json!({"kind":"read","filename":"","first_frame":settings.first_frame,"last_frame":settings.last_frame,"before":"hold","after":"hold"}),
             "external_source" => json!({"kind":"external_source"}),
             "curve_select" => serde_json::to_value(NodeOp::curve_select_default()).expect("CurveSelect defaults"),
+            "push" => serde_json::to_value(NodeOp::push_default()).expect("Push defaults"),
+            "pull" => serde_json::to_value(NodeOp::pull_default()).expect("Pull defaults"),
             "write" => json!({"kind":"write","filename":"render.####.png","first_frame":settings.first_frame,"last_frame":settings.last_frame,"frame_increment":1,"format":composition_core::RasterFormat::rgba32f(Some([1920, 1080])),"force_resolution":true,"roi_rows":16,"delay":0}),
             "background" => json!({"kind":"background","rgba":[0.0,0.0,0.0,1.0],"width":1920,"height":1080}),
             "checkerboard" => json!({"kind":"checkerboard","color_a":[0.85,0.85,0.85,1.0],"color_b":[0.55,0.55,0.55,1.0],"cell_size":64.0,"width":1920,"height":1080}),
@@ -5189,7 +5246,7 @@ impl ComposeCraftApp {
             }
             _ => return None,
         };
-        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "curve_select" => "CurveSelect", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "pattern" => "Pattern", "vector_field" => "Vector Field", "displace" => "Displace", "fit" => "Fit", "merge" => "Merge", "channel_math" => "ChannelMath", "raster_mix" => "RasterMix", "channel_shuffle" => "ChannelShuffle", "alpha_mult" => "AlphaMult", "flip" => "Flip", "four_points" => "4Points", "symmetry" => "Symmetry", "line" => "Line", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Ramp", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
+        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "curve_select" => "CurveSelect", "push" => "Push", "pull" => "Pull", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "pattern" => "Pattern", "vector_field" => "Vector Field", "displace" => "Displace", "fit" => "Fit", "merge" => "Merge", "channel_math" => "ChannelMath", "raster_mix" => "RasterMix", "channel_shuffle" => "ChannelShuffle", "alpha_mult" => "AlphaMult", "flip" => "Flip", "four_points" => "4Points", "symmetry" => "Symmetry", "line" => "Line", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Ramp", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
         Some((label, op))
     }
 
@@ -5860,7 +5917,7 @@ impl ComposeCraftApp {
             painter.rect_stroke(box_rect, egui::CornerRadius::same(3), Stroke::new(if selected { 2.0 } else { 1.0 }, Self::brighten(heading, if selected { 1.2 } else { 1.1 })), egui::StrokeKind::Outside);
             painter.rect_filled(Rect::from_min_size(box_rect.min, Vec2::new(box_rect.width(), 27.0 * zoom)), egui::CornerRadius::same(2), heading);
             painter.text(box_rect.min + Vec2::new(9.0, 5.0) * zoom, egui::Align2::LEFT_TOP, &node.name, FontId::proportional(14.0 * zoom), Color32::WHITE);
-            let summary = if node.disabled { "BYPASS".to_owned() } else if node.description.is_empty() { Self::node_kind(&node.op).to_owned() } else { node.description.chars().take(30).collect::<String>() };
+            let summary = if node.disabled { "BYPASS".to_owned() } else if let NodeOp::Merge { operation, .. } = &node.op { Self::merge_operation_label(*operation).to_owned() } else if node.description.is_empty() { Self::node_kind(&node.op).to_owned() } else { node.description.chars().take(30).collect::<String>() };
             painter.text(box_rect.min + Vec2::new(9.0, 34.0) * zoom, egui::Align2::LEFT_TOP, summary, FontId::monospace(11.0 * zoom), Color32::LIGHT_GRAY);
             if matches!(node.op, NodeOp::Viewer) {
                 let index = graph.nodes().iter().filter(|candidate| matches!(candidate.op, NodeOp::Viewer)).position(|candidate| candidate.id == node.id).unwrap_or(0);
@@ -6839,6 +6896,14 @@ mod graph_ui_tests {
         graph.set_disabled(first, true).unwrap();
         assert_eq!(ComposeCraftApp::remote_result_bounds(&graph, [100, 80]), Some([0, 0, 100, 80]));
     }
+
+    #[test]
+    fn merge_operation_labels_show_current_mode_on_node() {
+        assert_eq!(ComposeCraftApp::merge_operation_label(MergeOperation::Transient), "Transient");
+        assert_eq!(ComposeCraftApp::merge_operation_label(MergeOperation::Multiply), "Multiply");
+        assert_eq!(ComposeCraftApp::merge_operation_label(MergeOperation::OnTop), "On Top");
+    }
+
 
     #[test]
     fn remote_output_border_excludes_unconnected_crop_and_follows_merge_format_source() {

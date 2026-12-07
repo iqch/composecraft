@@ -37,8 +37,15 @@ fn node_output_size(graph: &Graph, node_id: NodeId, describe_reader: &dyn Fn(Nod
                     node.inputs.first().copied().flatten().ok_or_else(|| format!("Writer {node_id} has no raster input")).and_then(|upstream| node_output_size(graph, upstream, describe_reader, project, frame, context, seen))
                 }
             }
+            NodeOp::Push { .. } => node.inputs.iter().flatten().copied().next().map(|upstream| node_output_size(graph, upstream, describe_reader, project, frame, context, seen)).unwrap_or(Ok(project)),
+            NodeOp::Pull { source, .. } => {
+                let pushes: Vec<_> = graph.nodes().iter().filter(|candidate| candidate.name == *source && !candidate.disabled && matches!(candidate.op, NodeOp::Push { .. })).collect();
+                if pushes.len() != 1 { Ok(project) }
+                else { node_output_size(graph, pushes[0].id, describe_reader, project, frame, context, seen).or(Ok(project)) }
+            }
             NodeOp::Invert | NodeOp::Exposure { .. } | NodeOp::Pan { .. } | NodeOp::Crop { .. } | NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::ChannelShuffle { .. } | NodeOp::AlphaMult { .. } | NodeOp::Flip { .. } | NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Line { .. } => node.inputs.first().copied().flatten().ok_or_else(|| format!("node {node_id} has no input")).and_then(|upstream| node_output_size(graph, upstream, describe_reader, project, frame, context, seen)),
             NodeOp::ChannelMath { .. } | NodeOp::RasterMix { .. } => node.inputs.first().copied().flatten().or_else(|| node.inputs.get(1).copied().flatten()).ok_or_else(|| format!("ChannelMath {node_id} has neither A nor B input")).and_then(|upstream| node_output_size(graph, upstream, describe_reader, project, frame, context, seen)),
+            NodeOp::Merge { operation: composition_core::MergeOperation::Transient, .. } => node.inputs.first().copied().flatten().ok_or_else(|| format!("Merge {node_id} Transient has no input A")).and_then(|upstream| node_output_size(graph, upstream, describe_reader, project, frame, context, seen)),
             NodeOp::Merge { format_source, swap, .. } => node.inputs.get(format_source.input_index() ^ (*swap as usize)).copied().flatten().ok_or_else(|| format!("Merge {node_id} has no selected format source input")).and_then(|upstream| node_output_size(graph, upstream, describe_reader, project, frame, context, seen)),
             NodeOp::Over => node.inputs.get(1).copied().flatten().ok_or_else(|| format!("Over {node_id} has no background input")).and_then(|upstream| node_output_size(graph, upstream, describe_reader, project, frame, context, seen)),
             NodeOp::Background { width, height, .. } | NodeOp::Checkerboard { width, height, .. } => {

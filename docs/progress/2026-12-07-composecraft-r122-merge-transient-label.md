@@ -1,0 +1,5 @@
+# ComposeCraft CC-R122 — Merge operation label and Transient
+
+The Merge node subtitle now shows its selected operation (`Over`, `On Top`, `Behind`, `Plus`, `Multiply`, `Screen`, `Difference` or `Transient`) regardless of a custom node description. The operation dropdown adds `Transient` and explains that it evaluates B then forwards all of A unchanged. In this mode Swap A/B, Mix and Output Format From are unavailable because they do not affect the result. Routing and remote crop attribution follow A, with physical A designated as the pass-through source even if an older saved operation has Swap enabled.
+
+The host and shared runtime inherit raster dimensions from A, preventing the previous no-inherited-raster-size class of errors. Existing serialized graphs and all other Merge operation behaviors remain unchanged. ComposeCraft depends on Craft Compositor CORE-R41 and must update its Cargo.lock to the published revision before compilation. Added static tests for the operation-to-label mapping. Compilation and GUI validation were not available in the authoring environment.

@@ -6639,10 +6639,23 @@ impl ComposeCraftApp {
         if connected { self.queue_diagnostic_probe(id); }
     }
 
+    // Diagnostics are independent Viewer-like evaluation sinks. Re-evaluate
+    // once per frame or graph revision, even if no normal Viewer uses the branch.
+    fn refresh_diagnostic_sinks(&mut self) {
+        let frame = self.timeline_channel.frame();
+        let revision = self.controller.lock().expect("controller lock").graph_render_revision();
+        let pending: Vec<u64> = self.diagnostic_taps.iter()
+            .filter(|tap| tap.needs_probe(frame, revision))
+            .map(|tap| tap.id).collect();
+        for id in pending { self.queue_diagnostic_probe(id); }
+    }
+
     fn queue_diagnostic_probe(&mut self, id: u64) {
         let Some(tap) = self.diagnostic_taps.iter_mut().find(|tap| tap.id == id) else { return; };
         let Some(input) = tap.source else { self.diagnostics.push(format!("Diagnostics tap #{id}: no input connected")); self.show_diagnostics = true; return; };
         tap.generation = tap.generation.wrapping_add(1);
+        let revision = self.controller.lock().expect("controller lock").graph_render_revision();
+        tap.last_probe_key = Some((self.timeline_channel.frame(), revision));
         let generation = tap.generation;
         let scope = tap.scope.clone();
         let (graph, settings) = {
@@ -6714,7 +6727,7 @@ impl ComposeCraftApp {
             }
             if ui.button("Show Diagnostics").clicked() { self.show_diagnostics = true; }
             if ui.button("Disconnect").clicked() {
-                if let Some(tap) = self.diagnostic_taps.iter_mut().find(|tap| tap.id == id) { tap.source = None; tap.generation = tap.generation.wrapping_add(1); tap.last_report = None; }
+                if let Some(tap) = self.diagnostic_taps.iter_mut().find(|tap| tap.id == id) { tap.source = None; tap.generation = tap.generation.wrapping_add(1); tap.last_report = None; tap.last_probe_key = None; }
             }
             if let Some(last) = tap.last_report { ui.separator(); ui.label("Last snapshot:"); ui.monospace(last); }
             if ui.button("Remove Diagnostics Node").clicked() {
@@ -6931,6 +6944,7 @@ impl eframe::App for ComposeCraftApp {
             if self.controller.lock().expect("controller lock").has_pending_tweaks() { self.command("tweak.commit", Value::Null); }
         }
         self.advance_playback(&ctx);
+        self.refresh_diagnostic_sinks();
         self.update_preview(&ctx);
         self.poll_thumbnail_render(&ctx);
         self.diagnostics.take_ofx_events();

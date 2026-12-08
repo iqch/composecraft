@@ -16,31 +16,69 @@ pub(crate) struct DiagnosticTap {
     pub source: Option<(NodeId, usize)>,
     pub last_report: Option<String>,
     pub generation: u64,
+    /// Last frame/revision requested by this independent, Viewer-like diagnostic sink.
+    pub last_probe_key: Option<(i32, u64)>,
 }
 
 impl DiagnosticTap {
     pub fn new(id: u64, scope: Vec<NodeId>, position: [f32; 2]) -> Self {
-        Self { id, scope, position, source: None, last_report: None, generation: 0 }
+        Self { id, scope, position, source: None, last_report: None, generation: 0, last_probe_key: None }
+    }
+
+    pub fn needs_probe(&self, frame: i32, revision: u64) -> bool {
+        self.source.is_some() && self.last_probe_key != Some((frame, revision))
     }
 
     pub fn connect(&mut self, graph: &Graph, node: NodeId, output: usize) -> bool {
         if !graph.node(node).is_some_and(|source| source.outputs.get(output).is_some()) { return false; }
         self.source = Some((node, output));
         self.last_report = None;
+        self.last_probe_key = None;
         self.generation = self.generation.wrapping_add(1);
         true
     }
 }
 
 pub(crate) fn describe_packet(packet: &Packet) -> Vec<String> {
+    // Summaries must precede verbose metadata and never truncate the counts or names.
     let mut lines = Vec::new();
+    for (name, channel) in packet.channels() {
+        match channel {
+            Channel::Particles(system) => lines.push(format!("PARTICLES '{}' count={} (channel '{}')", system.name, system.particles.len(), name)),
+            Channel::Curve(curve) => lines.push(format!("CURVE '{}' control_points={} closed={}", curve.name, curve.vertices.len(), curve.closed)),
+            Channel::Curves(curves) => {
+                lines.push(format!("CURVES count={} channel='{}'", curves.len(), name));
+                for curve in curves.iter() { lines.push(format!("  '{}' control_points={} closed={}", curve.name, curve.vertices.len(), curve.closed)); }
+            },
+            Channel::NativeCurves(curves) => {
+                lines.push(format!("NATIVE CURVES count={} channel='{}'", curves.len(), name));
+                for curve in curves.iter() {
+                    let json = serde_json::to_value(curve).ok();
+                    let count = json.as_ref().map_or(0, native_point_count);
+                    lines.push(format!("  '{}' control_points={}", composition_core::native_curve_name(curve), count));
+                }
+            },
+            Channel::Raster(raster) => lines.push(format!("RASTER '{}' ROI={}x{} at ({},{})", name, raster.region.width, raster.region.height, raster.region.x, raster.region.y)),
+            _ => {},
+        }
+    }
     for (name, channel) in packet.channels() {
         let text = match channel {
             Channel::Raster(raster) => format!("raster '{}' sampled ROI=({}, {}, {}x{}), pixels={} (data omitted)", name, raster.region.x, raster.region.y, raster.region.width, raster.region.height, raster.pixels.len()),
+            Channel::Particles(system) => {
+                let mut summary = format!("particle system '{}' transform={:?}; first particles:", system.name, system.transform);
+                for particle in system.particles.iter().take(3) {
+                    summary.push_str(&format!("\n  #{} '{}' pos={:?} vel={:?} accel={:?} size={} age={} born={} lifetime={} color={:?}", particle.id, particle.name, particle.position, particle.velocity, particle.acceleration, particle.size, particle.age, particle.born, particle.lifetime, particle.color));
+                }
+                if system.particles.len() > 3 { summary.push_str(&format!("\n  ... {} more (total count above)", system.particles.len() - 3)); }
+                summary
+            },
             Channel::RasterInfo(info) => format!("raster info '{}' size={:?}, components={:?}, sample={:?}, alpha={:?}, color_space={:?}, crop={:?}", name, info.format.dimensions, info.format.components, info.format.sample_format, info.format.alpha_mode, info.format.color_space, info.crop_bounds),
-            Channel::Curve(curve) => format!("curve '{}' control_points={} closed={}", name, curve.vertices.len(), curve.closed),
+            Channel::Curve(_) | Channel::Curves(_) | Channel::NativeCurves(_) => continue,
             Channel::Ramp(ramp) => format!("ramp '{}' mode={:?} stops={}", name, ramp.mode, ramp.gradient.vertices.len()),
             Channel::Static(value) => format!("static '{}' {}", name, describe_value(value)),
+            Channel::Point(point) => format!("point '{}' x={} y={}", name, point[0], point[1]),
+            Channel::Matrix(matrix) => format!("matrix '{}' {:?}", name, matrix),
             Channel::Int2(point) => format!("point/int2 '{}' x={} y={}", name, point[0], point[1]),
             Channel::Animated(animation) => format!("animation '{}' keys={} first={:?} last={:?}", name, animation.samples.len(), animation.samples.first().map(|v| v.0), animation.samples.last().map(|v| v.0)),
             Channel::Binary(bytes) => format!("binary '{}' bytes={} (contents omitted)", name, bytes.len()),
@@ -158,16 +196,18 @@ pub(crate) fn probe(graph: Graph, settings: ProjectSettings, input: (NodeId, usi
     render.frame_rate = settings.frame_rate;
     let prepared = Arc::new(PreparedGraph::new(graph.clone(), render)?);
     let executor = PacketExecutor::new(prepared, external)?;
+    // Request this source as its own active sink, even when no normal Viewer
+    // is connected to the branch. Counts and curve names precede declarations.
+    match executor.request_data_frame(node, output, frame) {
+        Ok(packet) => lines.extend(describe_packet(&packet)),
+        Err(error) => lines.push(format!("packet read unavailable: {error}")),
+    }
     match executor.output_descriptions(node) {
         Ok(outputs) if output < outputs.len() => {
             for channel in &outputs[output].channels { lines.push(format!("declared channel '{}' type={:?}", channel.name, channel.contract)); }
         }
         Err(error) => lines.push(format!("output description unavailable: {error}")),
         _ => {},
-    }
-    match executor.request_data_frame(node, output, frame) {
-        Ok(packet) => lines.extend(describe_packet(&packet)),
-        Err(error) => lines.push(format!("packet read unavailable: {error}")),
     }
     for (name, value) in graph.context_fields() {
         if name.starts_with("geometry:") { lines.push(format!("context selector '{}' {}", name, describe_value(value))); }
@@ -210,6 +250,21 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_sink_updates_on_frame_or_revision_even_without_viewer() {
+        let mut graph = Graph::new();
+        let source = graph.add(NodeOp::Background { rgba: [1.0; 4], width: 64, height: 48 }, "Only source").unwrap();
+        let mut tap = DiagnosticTap::new(2, Vec::new(), [0.0, 0.0]);
+        assert!(!tap.needs_probe(1, 5));
+        assert!(tap.connect(&graph, source, 0));
+        assert!(tap.needs_probe(1, 5));
+        tap.last_probe_key = Some((1, 5));
+        assert!(!tap.needs_probe(1, 5));
+        assert!(tap.needs_probe(2, 5));
+        assert!(tap.needs_probe(1, 6));
+        assert!(graph.nodes().iter().all(|node| !matches!(node.op, NodeOp::Viewer)));
+    }
+
+    #[test]
     fn native_curve_summary_reports_name_and_point_count() {
         let data = vec![serde_json::json!({"name":"Arm","closed":true,"vertices":[[0,0],[1,0],[1,1],[0,1]]})];
         let lines = describe_native_curves(&data).join("\n");
@@ -224,4 +279,17 @@ mod tests {
         let lines = describe_packet(&packet);
         assert!(lines.join("\n").contains("point.root"));
     }
+    #[test]
+    fn particle_and_curve_counts_precede_verbose_data() {
+        use composition_node_api::{Particle, ParticleSystem, PARTICLES_CHANNEL};
+        let mut packet = Packet::new();
+        let mut system = ParticleSystem::empty("ps");
+        system.particles.push(Particle { id: 7, name: "p".into(), position: [1.0, 2.0], velocity: [0.0; 2], acceleration: [0.0; 2], size: 1.0, age: 0.0, born: 1.0, lifetime: 10.0, color: [1.0; 4] });
+        packet.set_particles(Arc::new(system)).unwrap();
+        let summary = describe_packet(&packet);
+        assert!(summary[0].contains("PARTICLES 'ps' count=1"), "{}", summary.join("\n"));
+        assert!(summary.iter().any(|line| line.contains("first particles:")));
+        assert!(packet.channel(PARTICLES_CHANNEL).is_some());
+    }
+
 }

@@ -1,3 +1,7 @@
+## CC-R131 — Active Diagnostics and compact geometry summaries
+
+Editor-only Diagnostics now acts as an independent Viewer-like evaluation sink, including frame/graph revision refresh, without becoming a saved or exported node. Reports lead with particle counts and curve names/CV counts; full arrays remain omitted. Requires the latest compatible Craft-Compositor `main` (CORE-R51). This is a source delta pending Rust and Windows GUI verification.
+
 ## CC-R130 — Particle Render blends and source birth colors
 
 The Particle Render inspector now offers `Blend with raster` (Over / On Top / Behind / Plus / Multiply / Screen / Difference) and a second optional `Background raster` input. Emitter controls continue to provide a multiplier `Particle Color`: the actual initial particle color is the source curve/raster color times that multiplier. Particle attributes remain editable downstream. Requires compatible changes from `craft-compositor/main` (CORE-R49); no release pin is added. This is an uncompiled source change pending verification.

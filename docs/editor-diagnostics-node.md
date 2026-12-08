@@ -23,3 +23,17 @@ A separate worker performs inspection. Failed reads (for example, an unavailable
 The implementation is confined to the ComposeCraft desktop editor (`gui.rs` and `transient_diagnostics.rs`); no new Craft-Compositor node type or dependency release is required.
 
 **Verification status:** source-level tests are included. Full Windows GUI/cargo verification is pending.
+
+## CC-R131: Active diagnostic sink and compact summaries
+
+Diagnostics behaves as an **independent Viewer-like evaluation sink**: it reads
+its connected output even when no ordinary Viewer is attached to that branch.
+It refreshes once when the frame or graph render revision changes, and the
+**Log Input Now** button forces a further reading. It remains an editor-only,
+non-persistent tap and is not serialized, rendered into pixels, exported, or
+sent to AniCraft. The evaluation may execute upstream nodes, just like Viewer.
+
+The report begins with non-truncated system/curve names and counts, e.g.
+`PARTICLES 'ps' count=160`, `CURVE 'Curve' control_points=4`; raster ROI and
+metadata follow, then at most three example particle records. The full
+particle array or pixel buffer is never dumped into the log.

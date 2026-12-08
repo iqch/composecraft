@@ -1,3 +1,7 @@
+## CC-R132 — Diagnostics preview and Particle Render source options
+
+See [R132 progress](docs/progress/2026-12-08-cc-r132-diagnostics-viewer-particle-source.md). Requires CORE-R52 in the published Git dependency.
+
 ## CC-R131 — Active Diagnostics and compact geometry summaries
 
 Editor-only Diagnostics now acts as an independent Viewer-like evaluation sink, including frame/graph revision refresh, without becoming a saved or exported node. Reports lead with particle counts and curve names/CV counts; full arrays remain omitted. Requires the latest compatible Craft-Compositor `main` (CORE-R51). This is a source delta pending Rust and Windows GUI verification.

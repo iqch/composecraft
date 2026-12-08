@@ -312,6 +312,8 @@ struct ComposeCraftApp {
     diagnostic_taps: Vec<DiagnosticTap>,
     diagnostic_next_id: u64,
     selected_diagnostic: Option<u64>,
+    diagnostic_viewer: Option<u64>,
+    diagnostic_viewer_revision: Option<u64>,
     diagnostic_sender: std::sync::mpsc::Sender<(u64, u64, String)>,
     diagnostic_receiver: std::sync::mpsc::Receiver<(u64, u64, String)>,
     icon_assets: IconAssets,
@@ -497,6 +499,8 @@ impl ComposeCraftApp {
             diagnostic_taps: Vec::new(),
             diagnostic_next_id: 1,
             selected_diagnostic: None,
+            diagnostic_viewer: None,
+            diagnostic_viewer_revision: None,
             diagnostic_sender,
             diagnostic_receiver,
             icon_assets: IconAssets::from_environment(),
@@ -3604,8 +3608,14 @@ impl ComposeCraftApp {
                 });
                 ui.weak("Integrates local positions and velocities; removes particles at their lifetime. No FPS conversion.");
             }
-            NodeOp::ParticleRender { mode, size_scale, velocity_scale, operation } => {
+            NodeOp::ParticleRender { mode, size_scale, velocity_scale, operation, apply_to_input, fallback_width, fallback_height } => {
                 ui.label("Particle Render — CPU linear premultiplied RGBA");
+                changed |= ui.checkbox(apply_to_input, "Apply to input").changed();
+                ui.horizontal(|ui| {
+                    ui.label("Fallback size");
+                    if Self::number_field(ui, (node.id, "particle-fallback-width"), fallback_width) { *fallback_width = (*fallback_width).clamp(1, 32768); changed = true; }
+                    if Self::number_field(ui, (node.id, "particle-fallback-height"), fallback_height) { *fallback_height = (*fallback_height).clamp(1, 32768); changed = true; }
+                });
                 changed |= Self::enum_dropdown(ui, (node.id, "particle-render-mode"), mode, &[("Points", ParticleRenderMode::Points), ("Circles", ParticleRenderMode::Circles), ("Velocity strokes", ParticleRenderMode::Streaks)]);
                 ui.horizontal(|ui| {
                     ui.label("Blend with raster");
@@ -3613,7 +3623,7 @@ impl ComposeCraftApp {
                 });
                 changed |= Self::scalar_parameter_row(ui, node.id, "Size scale", size_scale, 0.0, 1000.0, false);
                 changed |= Self::scalar_parameter_row(ui, node.id, "Velocity stroke scale", velocity_scale, 0.0, 1000.0, false);
-                ui.weak("Composites particles with the incoming raster (or the optional second raster input), using the selected blend mode. With no raster, starts transparent. Particle attributes remain editable downstream.");
+                ui.weak("Source: particles from the first input. With Apply to input enabled, compositing uses the optional second raster or the first input raster. Otherwise particles render on transparent background at Fallback size. Particle attributes remain editable downstream.");
             }
             NodeOp::Push { max_frames, fallback_frame } => {
                 ui.label("Push — frame-indexed packet cache (RAM only)");
@@ -4701,7 +4711,8 @@ impl ComposeCraftApp {
             let graph = self.snapshot();
             let active_viewer = graph.nodes().iter().filter(|node| matches!(node.op, NodeOp::Viewer)).position(|node| self.viewer_node == Some(node.id)).map(|index| index + 1).unwrap_or(1);
             if let Some(temporary) = self.temporary_viewer.as_ref() {
-                ui.strong(format!("V Preview: {} #{}", temporary.source_name, temporary.source));
+                if let Some(id) = self.diagnostic_viewer { ui.strong(format!("Diagnostics #{id}: {}", temporary.source_name)); }
+                else { ui.strong(format!("V Preview: {} #{}", temporary.source_name, temporary.source)); }
             } else if let Some((id, name)) = Self::selected_spatial_source(&graph, self.selected)
                 .and_then(|id| graph.node(id).map(|node| (id, node.name.clone()))) {
                 ui.strong(format!("Spatial Preview: {name} #{id}"));
@@ -4728,7 +4739,7 @@ impl ComposeCraftApp {
                 let active = if self.effect_session.is_some() { self.remote_selected_viewer == Some(node.id) } else { self.viewer_node == Some(node.id) };
                 if ui.selectable_label(active, label).clicked() {
                     if self.effect_session.is_some() { self.remote_selected_viewer = Some(node.id); }
-                    else { self.viewer_node = Some(node.id); }
+                    else { self.viewer_node = Some(node.id); self.diagnostic_viewer = None; self.temporary_viewer = None; }
                     self.dirty = true;
                 }
             }
@@ -5599,7 +5610,7 @@ impl ComposeCraftApp {
     }
 
     fn delete_selected(&mut self) {
-        if let Some(id) = self.selected_diagnostic.take() { self.diagnostic_taps.retain(|tap| tap.id != id); return; }
+        if let Some(id) = self.selected_diagnostic.take() { self.diagnostic_taps.retain(|tap| tap.id != id); if self.diagnostic_viewer == Some(id) { self.diagnostic_viewer = None; self.temporary_viewer = None; self.dirty = true; } return; }
         let graph = self.snapshot();
         let ids: Vec<_> = graph.nodes().iter().filter(|node| self.selected_nodes.contains(&node.id)).map(|node| node.id).collect();
         if ids.is_empty() { return; }
@@ -6331,6 +6342,7 @@ impl ComposeCraftApp {
                         match TemporaryViewer::new(&graph, source, self.viewer_node, self.preview.clone(), self.viewer_dimensions, self.viewer_source_area, previous_key, self.timeline_channel.frame(), self.dirty || self.viewer_server.has_work()) {
                             Ok(temporary) => {
                                 self.temporary_viewer = Some(temporary);
+                                self.diagnostic_viewer = None;
                                 self.dirty = true;
                                 ui.ctx().request_repaint();
                             }
@@ -6644,6 +6656,9 @@ impl ComposeCraftApp {
     fn refresh_diagnostic_sinks(&mut self) {
         let frame = self.timeline_channel.frame();
         let revision = self.controller.lock().expect("controller lock").graph_render_revision();
+        if let Some(id) = self.diagnostic_viewer {
+            if self.diagnostic_viewer_revision != Some(revision) { self.show_diagnostic_in_viewer(id); }
+        }
         let pending: Vec<u64> = self.diagnostic_taps.iter()
             .filter(|tap| tap.needs_probe(frame, revision))
             .map(|tap| tap.id).collect();
@@ -6713,6 +6728,23 @@ impl ComposeCraftApp {
         }
     }
 
+    fn show_diagnostic_in_viewer(&mut self, id: u64) {
+        let Some(tap) = self.diagnostic_taps.iter().find(|tap| tap.id == id).cloned() else { return; };
+        let Some((source, output)) = tap.source else { self.status = format!("Diagnostics #{id} has no input"); return; };
+        if output != 0 { self.status = format!("Diagnostics #{id}: Viewer supports the primary raster output only"); return; }
+        let graph = self.controller.lock().expect("controller lock").scoped_graph(&tap.scope).unwrap_or_default();
+        let key = self.viewer_node.map(|viewer| self.controller.lock().expect("controller lock").output_dependency_key(viewer)).unwrap_or_default();
+        match TemporaryViewer::new(&graph, source, self.viewer_node, self.preview.clone(), self.viewer_dimensions, self.viewer_source_area, key, self.timeline_channel.frame(), true) {
+            Ok(viewer) => {
+                self.temporary_viewer = Some(viewer);
+                self.diagnostic_viewer = Some(id);
+                self.diagnostic_viewer_revision = Some(self.controller.lock().expect("controller lock").graph_render_revision());
+                self.dirty = true;
+            }
+            Err(error) => self.status = format!("Diagnostics Viewer #{id}: {error}"),
+        }
+    }
+
     fn diagnostic_properties(&mut self, ui: &mut egui::Ui, id: u64) {
         let Some(tap) = self.diagnostic_taps.iter().find(|tap| tap.id == id).cloned() else { return; };
         egui::Frame::NONE.fill(Color32::from_rgb(38, 43, 51)).stroke(Stroke::new(1.0, Color32::from_rgb(103, 156, 207))).corner_radius(egui::CornerRadius::same(6)).inner_margin(10.0).show(ui, |ui| {
@@ -6725,6 +6757,7 @@ impl ComposeCraftApp {
             if ui.button("Log Input Now").on_hover_text("Read the connected output once and append its types, channels and geometry to Diagnostics").clicked() {
                 self.queue_diagnostic_probe(id);
             }
+            if ui.button("Show in Viewer").clicked() { self.show_diagnostic_in_viewer(id); }
             if ui.button("Show Diagnostics").clicked() { self.show_diagnostics = true; }
             if ui.button("Disconnect").clicked() {
                 if let Some(tap) = self.diagnostic_taps.iter_mut().find(|tap| tap.id == id) { tap.source = None; tap.generation = tap.generation.wrapping_add(1); tap.last_report = None; tap.last_probe_key = None; }
@@ -6771,6 +6804,7 @@ impl ComposeCraftApp {
                 self.clear_selection();
                 self.selected_diagnostic = Some(tap.id);
             }
+            if body.double_clicked() { self.show_diagnostic_in_viewer(tap.id); }
             if body.dragged() && !ui.ctx().input(|input| input.pointer.middle_down()) {
                 let delta = ui.ctx().input(|input| input.pointer.delta()) / zoom;
                 if let Some(target) = self.diagnostic_taps.iter_mut().find(|candidate| candidate.id == tap.id) { target.position[0] += delta.x; target.position[1] += delta.y; }
@@ -6815,7 +6849,7 @@ impl eframe::App for ComposeCraftApp {
         }
         composition_node_ofx::set_diagnostics_enabled(self.show_diagnostics && self.diagnostics.trace_ofx());
         self.diagnostics.take_ofx_events();
-        if self.temporary_viewer.is_some() && !ctx.input(|input| input.key_down(egui::Key::V)) {
+        if self.temporary_viewer.is_some() && self.diagnostic_viewer.is_none() && !ctx.input(|input| input.key_down(egui::Key::V)) {
             if let Some(temporary) = self.temporary_viewer.take() {
                 self.cancel_viewer_render();
                 let current_key = temporary.previous_viewer.map(|viewer| self.controller.lock().expect("controller lock").output_dependency_key(viewer)).unwrap_or_default();

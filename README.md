@@ -1,3 +1,7 @@
+## Particle Emit / Particle Simulate / Particle Render (CC-R129)
+
+The working graph nodes and temporary Diagnostics inspection of typed ParticleSystem packets are described in [particle documentation](docs/particles.md). This update requires Craft-Compositor CORE-R45 on GitHub main. Rust and Windows GUI compilation have not been verified.
+
 <p align="center">
   <img src="assets/icons/cc-icon.png" alt="ComposeCraft app icon" width="112" height="112">
 </p>
@@ -59,7 +63,7 @@ curve data flow through processors. Panels, previews and render jobs are managed
 frame ranges to the render queue. Reader, writer, canvas size and crop behavior are
 separate concerns in the render pipeline.
 
-**Draw and process shapes.** Use `Shape`, `Ramp`, `PolyCurve`, `Region` and `SDF Meta`
+**Draw and process shapes.** Use `Shape`, `Gradient (Ramp)`, `PolyCurve`, `Region` and `SDF Meta`
 experiments alongside raster effects. `PolyCurve` includes editable NURBS control
 points, weights, stroke profiles and raster-assisted colored curves. Its newer
 multi-curve and JSON/Debris workflows are still being validated in the application.

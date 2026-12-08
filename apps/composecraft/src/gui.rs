@@ -1,4 +1,4 @@
-use composition_core::{FieldVectorMode, PatternSettings, CurveMode, CurveSource, PolyData, ColorMode, Domain, Profile, parse_ofx_controls, BoundaryMode, FitAlign, FitBorderMode, FitMode, Graph, InterpolationMode, MergeFormatSource, MergeOperation, ChannelMathMode, MaskChannel, Node, NodeId, NodeOp, OnscreenControlKind, OnscreenGizmo, OnscreenGizmoLayer, OnscreenGizmoShape};
+use composition_core::{ParticleDensity, ParticleEmitterSource, ParticleRenderMode, FieldVectorMode, PatternSettings, CurveMode, CurveSource, PolyData, ColorMode, Domain, Profile, parse_ofx_controls, BoundaryMode, FitAlign, FitBorderMode, FitMode, Graph, InterpolationMode, MergeFormatSource, MergeOperation, ChannelMathMode, MaskChannel, Node, NodeId, NodeOp, OnscreenControlKind, OnscreenGizmo, OnscreenGizmoLayer, OnscreenGizmoShape};
 use eframe::egui;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use composecraft_automation::{remoting::RemoteServer, Controller, available_render_workers, display_prepared_viewer, render_preview_snapshot};
@@ -54,10 +54,11 @@ mod python_menu;
 const CREATE_NODE_TYPES: &[(&str, &str, &str)] = &[
     ("Read", "read", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Crop", "crop", "Img"), ("Displace", "displace", "Img"), ("Pan", "pan", "Img"), ("Merge", "merge", "Img"), ("RasterMix", "raster_mix", "Img"), ("ChannelMath", "channel_math", "Img"), ("ChannelShuffle", "channel_shuffle", "Img"), ("AlphaMult", "alpha_mult", "Img"), ("Flip", "flip", "Img"), ("4Points", "four_points", "Img"), ("Symmetry", "symmetry", "Img"), ("Line", "line", "Img"),
     ("Background", "background", "Draw"), ("Checkerboard", "checkerboard", "Draw"), ("Pattern", "pattern", "Draw"), ("Vector Field", "vector_field", "Draw"), ("Shape", "shape", "Draw"),
-    ("Ramp", "ramp", "Draw"), ("PolyCurve", "poly_curve", "Draw"), ("Region", "curve_region", "Draw"),
+    ("Gradient (Ramp)", "ramp", "Draw"), ("PolyCurve", "poly_curve", "Draw"), ("Region", "curve_region", "Draw"),
     ("SDF Meta", "sdf_meta", "Draw"),
     ("Grade", "grade", "Clr"), ("ColorCorrect", "color_correct", "Clr"), ("Exposure", "exposure", "Clr"),
     ("Invert", "invert", "Clr"),
+    ("Particle Emit", "particle_emit", "Oth"), ("Particle Simulate", "particle_simulate", "Oth"), ("Particle Render", "particle_render", "Oth"),
     ("Diagnostics", "diagnostics", "Oth"), ("Push", "push", "Oth"), ("Pull", "pull", "Oth"), ("ExternalSource", "external_source", "Oth"), ("CurveSelect", "curve_select", "Oth"), ("AnimCurve", "anim_curve", "Oth"), ("Container", "container", "Oth"), ("Viewer", "viewer", "Oth"), ("Output", "output", "Oth"),
 ];
 
@@ -1699,7 +1700,7 @@ impl ComposeCraftApp {
         match op {
             NodeOp::Read { .. } | NodeOp::ExternalSource { .. } | NodeOp::Write { .. } => Color32::from_rgb(99, 93, 71),
             NodeOp::Merge { .. } | NodeOp::ChannelMath { .. } | NodeOp::RasterMix { .. } | NodeOp::Over => Color32::from_rgb(69, 106, 68),
-            NodeOp::Push { .. } | NodeOp::Pull { .. } => Color32::from_rgb(85, 89, 145),
+            NodeOp::Push { .. } | NodeOp::Pull { .. } | NodeOp::ParticleEmit { .. } | NodeOp::ParticleSimulate { .. } | NodeOp::ParticleRender { .. } => Color32::from_rgb(85, 89, 145),
             NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Pan { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } | NodeOp::ChannelShuffle { .. } | NodeOp::AlphaMult { .. } | NodeOp::Flip { .. } | NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Line { .. } => Color32::from_rgb(147, 98, 43),
             NodeOp::Background { .. } | NodeOp::Checkerboard { .. } | NodeOp::Pattern { .. } | NodeOp::VectorField { .. } | NodeOp::Solid { .. } | NodeOp::Fit { .. } | NodeOp::Shape { .. } | NodeOp::Ramp { .. } | NodeOp::PolyCurve { .. } | NodeOp::CurveRegion { .. } | NodeOp::SdfMeta { .. } => Color32::from_rgb(74, 80, 85),
             NodeOp::Viewer | NodeOp::Output => Color32::from_rgb(77, 84, 106),
@@ -3541,6 +3542,75 @@ impl ComposeCraftApp {
                 if ui.button("Show in Viewer").clicked() { self.viewer_node = Some(node.id); self.dirty = true; }
             }
             NodeOp::ImageInput => { ui.label("External input supplied by an application host."); }
+            NodeOp::ParticleEmit { source, source_name, system_name, rate, seed, speed, direction, spread, lifetime, size, acceleration, color, transform, region, density } => {
+                ui.label("Particle Emit — append particles or create a new system");
+                ui.horizontal(|ui| { ui.label("New system name"); changed |= ui.text_edit_singleline(system_name).changed(); });
+                ui.weak("Used only when no incoming ParticleSystem exists; blank uses this node's name.");
+                changed |= Self::enum_dropdown(ui, (node.id, "particle-source"), source, &[("Point", ParticleEmitterSource::Point), ("Curve normal", ParticleEmitterSource::Curve), ("Raster region", ParticleEmitterSource::Raster)]);
+                if *source != ParticleEmitterSource::Raster {
+                    ui.horizontal(|ui| { ui.label("Source name"); changed |= ui.text_edit_singleline(source_name).changed(); });
+                    ui.weak("Empty selects the first compatible source. Point channels may be named points.name; curves may come from native.curves.");
+                } else {
+                    changed |= Self::enum_dropdown(ui, (node.id, "particle-density"), density, &[("Alpha", ParticleDensity::Alpha), ("Luminance", ParticleDensity::Luminance)]);
+                    ui.horizontal(|ui| {
+                        ui.label("Region X/Y");
+                        changed |= Self::number_field(ui, (node.id, "particle-rx"), &mut region[0]);
+                        changed |= Self::number_field(ui, (node.id, "particle-ry"), &mut region[1]);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Region W/H");
+                        changed |= Self::number_field(ui, (node.id, "particle-rw"), &mut region[2]);
+                        changed |= Self::number_field(ui, (node.id, "particle-rh"), &mut region[3]);
+                        region[2] = region[2].clamp(1, 256);
+                        region[3] = region[3].clamp(1, 256);
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Particles / frame");
+                    if Self::number_field(ui, (node.id, "particle-rate"), rate) { *rate = (*rate).min(100_000); changed = true; }
+                    ui.label("Seed");
+                    changed |= Self::number_field(ui, (node.id, "particle-seed"), seed);
+                });
+                for (label, value, min, max) in [("Speed (px/frame)", speed, -10000.0, 10000.0), ("Direction (rad)", direction, -1000.0, 1000.0), ("Spread (rad)", spread, 0.0, std::f32::consts::TAU), ("Lifetime (frames)", lifetime, 0.001, 100000.0), ("Size (px)", size, 0.0, 10000.0)] {
+                    changed |= Self::scalar_parameter_row(ui, node.id, label, value, min, max, false);
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Acceleration X/Y");
+                    changed |= Self::number_field(ui, (node.id, "particle-ax"), &mut acceleration[0]);
+                    changed |= Self::number_field(ui, (node.id, "particle-ay"), &mut acceleration[1]);
+                });
+                ui.horizontal(|ui| { ui.label("Particle color"); changed |= ui.color_edit_button_rgba_unmultiplied(color).changed(); });
+                ui.collapsing("Particle system matrix (3×3)", |ui| {
+                    for row in 0..3 {
+                        ui.horizontal(|ui| {
+                            for column in 0..3 { changed |= Self::number_field(ui, (node.id, "particle-matrix", row, column), &mut transform[row][column]); }
+                        });
+                    }
+                });
+                ui.weak("Input 1: particles from Pull or a packet with geometry. Input 2 (optional): Point / Curve / Raster source. The emitter preserves incoming particles; Push/Pull only cache and forward packets.");
+                ui.weak("Large particle batches are generated and integrated across CPU threads; the renderer uses independent parallel raster stripes.");
+            }
+            NodeOp::ParticleSimulate { time_step, substeps, acceleration } => {
+                ui.label("Particle Simulate — velocity and position integration");
+                changed |= Self::scalar_parameter_row(ui, node.id, "Time step (frames)", time_step, 0.0, 1000.0, false);
+                ui.horizontal(|ui| {
+                    ui.label("Substeps");
+                    if Self::number_field(ui, (node.id, "particle-substeps"), substeps) { *substeps = (*substeps).clamp(1, 128); changed = true; }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Additional acceleration X/Y");
+                    changed |= Self::number_field(ui, (node.id, "particle-force-x"), &mut acceleration[0]);
+                    changed |= Self::number_field(ui, (node.id, "particle-force-y"), &mut acceleration[1]);
+                });
+                ui.weak("Integrates local positions and velocities; removes particles at their lifetime. No FPS conversion.");
+            }
+            NodeOp::ParticleRender { mode, size_scale, velocity_scale } => {
+                ui.label("Particle Render — CPU linear premultiplied RGBA");
+                changed |= Self::enum_dropdown(ui, (node.id, "particle-render-mode"), mode, &[("Points", ParticleRenderMode::Points), ("Circles", ParticleRenderMode::Circles), ("Velocity strokes", ParticleRenderMode::Streaks)]);
+                changed |= Self::scalar_parameter_row(ui, node.id, "Size scale", size_scale, 0.0, 1000.0, false);
+                changed |= Self::scalar_parameter_row(ui, node.id, "Velocity stroke scale", velocity_scale, 0.0, 1000.0, false);
+                ui.weak("Reads the particle system transform. Output includes both RGBA raster and particles metadata.");
+            }
             NodeOp::Push { max_frames, fallback_frame } => {
                 ui.label("Push — frame-indexed packet cache (RAM only)");
                 ui.horizontal(|ui| {
@@ -4992,6 +5062,9 @@ impl ComposeCraftApp {
             NodeOp::ImageInput => "Image Input",
             NodeOp::ExternalSource { .. } => "ExternalSource",
             NodeOp::CurveSelect { .. } => "CurveSelect",
+            NodeOp::ParticleEmit { .. } => "Particle Emit",
+            NodeOp::ParticleSimulate { .. } => "Particle Simulate",
+            NodeOp::ParticleRender { .. } => "Particle Render",
             NodeOp::Push { .. } => "Push",
             NodeOp::Pull { .. } => "Pull",
             NodeOp::Read { .. } => "Read",
@@ -5001,7 +5074,7 @@ impl ComposeCraftApp {
             NodeOp::Pan { .. } => "Pan",
             NodeOp::Crop { .. } => "Crop",
             NodeOp::Shape { .. } => "Shape",
-            NodeOp::Ramp { .. } => "Ramp",
+            NodeOp::Ramp { .. } => "Gradient",
             NodeOp::PolyCurve { .. } => "PolyCurve",
             NodeOp::CurveRegion { .. } => "Region",
             NodeOp::SdfMeta { .. } => "SDF Meta",
@@ -5229,6 +5302,9 @@ impl ComposeCraftApp {
             "read" => json!({"kind":"read","filename":"","first_frame":settings.first_frame,"last_frame":settings.last_frame,"before":"hold","after":"hold"}),
             "external_source" => json!({"kind":"external_source"}),
             "curve_select" => serde_json::to_value(NodeOp::curve_select_default()).expect("CurveSelect defaults"),
+            "particle_emit" => serde_json::to_value(NodeOp::particle_emit_default()).expect("Particle emitter defaults"),
+            "particle_simulate" => serde_json::to_value(NodeOp::particle_simulate_default()).expect("Particle simulation defaults"),
+            "particle_render" => serde_json::to_value(NodeOp::particle_render_default()).expect("Particle render defaults"),
             "push" => serde_json::to_value(NodeOp::push_default()).expect("Push defaults"),
             "pull" => serde_json::to_value(NodeOp::pull_default()).expect("Pull defaults"),
             "write" => json!({"kind":"write","filename":"render.####.png","first_frame":settings.first_frame,"last_frame":settings.last_frame,"frame_increment":1,"format":composition_core::RasterFormat::rgba32f(Some([1920, 1080])),"force_resolution":true,"roi_rows":16,"delay":0}),
@@ -5272,7 +5348,7 @@ impl ComposeCraftApp {
             }
             _ => return None,
         };
-        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "curve_select" => "CurveSelect", "push" => "Push", "pull" => "Pull", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "pattern" => "Pattern", "vector_field" => "Vector Field", "displace" => "Displace", "fit" => "Fit", "merge" => "Merge", "channel_math" => "ChannelMath", "raster_mix" => "RasterMix", "channel_shuffle" => "ChannelShuffle", "alpha_mult" => "AlphaMult", "flip" => "Flip", "four_points" => "4Points", "symmetry" => "Symmetry", "line" => "Line", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Ramp", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
+        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "curve_select" => "CurveSelect", "push" => "Push", "pull" => "Pull", "particle_emit" => "Particle Emit", "particle_simulate" => "Particle Simulate", "particle_render" => "Particle Render", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "pattern" => "Pattern", "vector_field" => "Vector Field", "displace" => "Displace", "fit" => "Fit", "merge" => "Merge", "channel_math" => "ChannelMath", "raster_mix" => "RasterMix", "channel_shuffle" => "ChannelShuffle", "alpha_mult" => "AlphaMult", "flip" => "Flip", "four_points" => "4Points", "symmetry" => "Symmetry", "line" => "Line", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Gradient", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
         Some((label, op))
     }
 
@@ -5992,6 +6068,19 @@ impl ComposeCraftApp {
                 let thumbnail_rect = Rect::from_min_size(box_rect.min + Vec2::new(10.0, 55.0) * zoom, Vec2::new(148.0, 75.0) * zoom);
                 if let Some(thumbnail) = self.thumbnail_textures.get(&node.id) {
                     painter.image(thumbnail.id(), thumbnail_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                } else if let NodeOp::Ramp { mode, gradient, .. } = &node.op {
+                    // The asynchronous raster preview may not be ready (or may fail).
+                    // Always show the authored gradient stops rather than a blank node.
+                    let stops = composition_core::ramp_stops(gradient, *mode);
+                    for index in 0..96 {
+                        let t = (index as f32 + 0.5) / 96.0;
+                        let rgba = composition_core::ramp_color(&stops, *mode, t);
+                        let background = if (index / 6) % 2 == 0 { 0.35 } else { 0.55 };
+                        let channel = |component: f32| ((Self::display_srgb(component) * rgba[3] + background * (1.0 - rgba[3])) * 255.0).clamp(0.0, 255.0).round() as u8;
+                        let left = thumbnail_rect.left() + thumbnail_rect.width() * index as f32 / 96.0;
+                        let right = thumbnail_rect.left() + thumbnail_rect.width() * (index + 1) as f32 / 96.0;
+                        painter.rect_filled(Rect::from_min_max(Pos2::new(left, thumbnail_rect.top()), Pos2::new(right, thumbnail_rect.bottom())), egui::CornerRadius::ZERO, Color32::from_rgb(channel(rgba[0]), channel(rgba[1]), channel(rgba[2])));
+                    }
                 } else {
                     painter.rect_filled(thumbnail_rect, egui::CornerRadius::ZERO, Color32::from_gray(27));
                 }
@@ -7032,6 +7121,19 @@ mod graph_ui_tests {
         assert!(range.contains(&-4.0));
         let range = ComposeCraftApp::interactive_range(0.125, 0.01, 4.0, true);
         assert!(*range.start() > 0.0);
+    }
+
+    #[test]
+    fn gradient_is_discoverable_without_changing_its_serialized_ramp_kind() {
+        let entries: Vec<_> = CREATE_NODE_TYPES.iter().filter(|(_, kind, _)| *kind == "ramp").collect();
+        assert_eq!(entries.len(), 1, "Gradient must remain a single creatable Ramp node");
+        let (label, kind, group) = *entries[0];
+        assert!(label.to_ascii_lowercase().contains("gradient"));
+        assert!(label.to_ascii_lowercase().contains("ramp"));
+        assert_eq!(kind, "ramp");
+        assert_eq!(group, "Draw");
+        let op = NodeOp::ramp_default();
+        assert!(matches!(op, NodeOp::Ramp { .. }));
     }
 
     #[test]

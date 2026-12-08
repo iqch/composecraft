@@ -177,3 +177,8 @@ Node dragging with Shift carries its downstream consumers; dragging with Alt car
 ## Curve Editor framing — R12.62
 
 Curve Editor framing shortcuts apply only while the Curve Editor tab is active and text input is not focused. `A` frames **checked** splines (those enabled by the checkboxes in the curve tree); unchecked splines are excluded from the view bounds. `F` frames only the current active spline (chosen by clicking its name or by curve selection). Neither shortcut checks/unchecks splines, modifies their keyframes, or changes document content. If there are no checked splines or no active spline, the respective shortcut leaves the current view untouched. Zoom includes padding around the key positions and sampled interpolated values. The Node Graph `F` shortcut continues to frame graph nodes only in the Node Graph tab.
+
+
+## Temporary Diagnostics node (CC-R125)
+
+Use **Create Node → Other → Diagnostics** or search for `Diagnostics` in the Tab palette. This editor-only, one-input/no-output visual node samples its connected source once and writes the channel/curve/raster summary to the existing Diagnostics window. **Log Input Now** in Properties repeats the sample. It has no engine operation and never enters the saved graph, GUI layout or AniCraft exchange; its position and connection are lost with the editor session. See [the Diagnostics node specification](editor-diagnostics-node.md).

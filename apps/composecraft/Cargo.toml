@@ -13,6 +13,7 @@ python = ["dep:pyo3"]
 [dependencies]
 composition-core.workspace = true
 composition-node-api.workspace = true
+composition-io-files.workspace = true
 composecraft-runtime.workspace = true
 composition-engine.workspace = true
 composition-node-registry.workspace = true

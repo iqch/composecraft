@@ -64,6 +64,8 @@ experiments alongside raster effects. `PolyCurve` includes editable NURBS contro
 points, weights, stroke profiles and raster-assisted colored curves. Its newer
 multi-curve and JSON/Debris workflows are still being validated in the application.
 
+**Diagnose a graph without changing it.** Use the temporary `Diagnostics` node from Other or Tab search to inspect one connected output, including raster and named geometry data. It logs once when connected and has a `Log Input Now` button. The node is editor-only and is not saved, rendered or sent to AniCraft. See [Diagnostics node](docs/editor-diagnostics-node.md).
+
 **Work at the current frame.** Use the viewer timeline, selected parameter controls,
 curve animation and parameter bindings. The Curve Editor and Dope Sheet are evolving;
 not every animation workflow is complete.

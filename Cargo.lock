@@ -595,6 +595,7 @@ dependencies = [
  "composecraft-runtime",
  "composition-core",
  "composition-engine",
+ "composition-io-files",
  "composition-node-api",
  "composition-node-ofx",
  "composition-node-registry",

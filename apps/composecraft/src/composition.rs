@@ -85,6 +85,11 @@ impl CompositionRuntime {
 
     pub fn title(&self) -> &str { &self.title }
 
+    pub fn diagnostic_source(&self) -> Option<Arc<dyn composition_node_api::ExternalSource>> {
+        let source: Arc<dyn composition_engine::RegionSource> = self.source.as_ref()?.clone();
+        Some(Arc::new(composition_engine::RegionSourceAdapter { source }))
+    }
+
     pub fn native_curves(&self) -> Option<Arc<Vec<composition_core::CurveFile>>> {
         self.source.as_ref()?.native_curve_snapshot()
     }

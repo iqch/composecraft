@@ -9,6 +9,9 @@ use crate::GuiOptions;
 use crate::composition::CompositionRuntime;
 use crate::fx_session::EffectFileSession;
 use crate::diagnostics::{Diagnostics, title_revision_suffix};
+#[path = "transient_diagnostics.rs"]
+mod transient_diagnostics;
+use transient_diagnostics::DiagnosticTap;
 use crate::icon_assets::IconAssets;
 use composecraft_automation::application_settings;
 #[path = "ofx_browser.rs"]
@@ -55,7 +58,7 @@ const CREATE_NODE_TYPES: &[(&str, &str, &str)] = &[
     ("SDF Meta", "sdf_meta", "Draw"),
     ("Grade", "grade", "Clr"), ("ColorCorrect", "color_correct", "Clr"), ("Exposure", "exposure", "Clr"),
     ("Invert", "invert", "Clr"),
-    ("Push", "push", "Oth"), ("Pull", "pull", "Oth"), ("ExternalSource", "external_source", "Oth"), ("CurveSelect", "curve_select", "Oth"), ("AnimCurve", "anim_curve", "Oth"), ("Container", "container", "Oth"), ("Viewer", "viewer", "Oth"), ("Output", "output", "Oth"),
+    ("Diagnostics", "diagnostics", "Oth"), ("Push", "push", "Oth"), ("Pull", "pull", "Oth"), ("ExternalSource", "external_source", "Oth"), ("CurveSelect", "curve_select", "Oth"), ("AnimCurve", "anim_curve", "Oth"), ("Container", "container", "Oth"), ("Viewer", "viewer", "Oth"), ("Output", "output", "Oth"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -305,6 +308,11 @@ struct ComposeCraftApp {
     composition_mode: bool,
     diagnostics: Diagnostics,
     show_diagnostics: bool,
+    diagnostic_taps: Vec<DiagnosticTap>,
+    diagnostic_next_id: u64,
+    selected_diagnostic: Option<u64>,
+    diagnostic_sender: std::sync::mpsc::Sender<(u64, u64, String)>,
+    diagnostic_receiver: std::sync::mpsc::Receiver<(u64, u64, String)>,
     icon_assets: IconAssets,
     node_positions: HashMap<NodeId, Pos2>,
     root_positions: HashMap<NodeId, Pos2>,
@@ -477,6 +485,7 @@ impl ComposeCraftApp {
             Some("R") => "R", Some("G") => "G", Some("B") => "B", Some("A") => "A", Some("Y") => "Y", _ => "RGB",
         };
         let viewer_background_rgb = preferences.get("viewer_background_rgb").cloned().and_then(|v| serde_json::from_value::<[f32; 3]>(v).ok()).unwrap_or([0.0; 3]).map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+        let (diagnostic_sender, diagnostic_receiver) = std::sync::mpsc::channel();
         let mut app = Self {
             controller,
             composition: None,
@@ -484,6 +493,11 @@ impl ComposeCraftApp {
             composition_mode: options.composition,
             diagnostics: Diagnostics::default(),
             show_diagnostics: std::env::var_os("CC_DIAG_WINDOW").is_some(),
+            diagnostic_taps: Vec::new(),
+            diagnostic_next_id: 1,
+            selected_diagnostic: None,
+            diagnostic_sender,
+            diagnostic_receiver,
             icon_assets: IconAssets::from_environment(),
             node_positions: HashMap::new(),
             root_positions: HashMap::new(),
@@ -974,6 +988,7 @@ impl ComposeCraftApp {
 
     fn after_document_change(&mut self) {
         self.timeline_channel.set_frame(self.timeline_channel.frame());
+        self.diagnostic_taps.clear(); self.selected_diagnostic = None;
         self.binding_overlay_nodes.clear();
         self.cancel_viewer_render();
         self.cancel_thumbnail_render();
@@ -1234,6 +1249,7 @@ impl ComposeCraftApp {
 
     fn new_project(&mut self) {
         if self.command("project.new", Value::Null).is_some() {
+            self.diagnostic_taps.clear(); self.selected_diagnostic = None;
             self.loaded_layout_pending = false;
             self.after_document_change();
             self.project_path.clear();
@@ -1291,6 +1307,7 @@ impl ComposeCraftApp {
             return;
         }
         if self.command("project.load", json!({ "path": path })).is_some() {
+            self.diagnostic_taps.clear(); self.selected_diagnostic = None;
             self.project_path = path.to_owned();
             self.timeline_channel.set_frame(self.timeline_channel.frame());
             self.restore_ui_document();
@@ -1329,6 +1346,7 @@ impl ComposeCraftApp {
         if self.project_path.is_empty() { self.status = "No saved project to revert".into(); return; }
         let path = self.project_path.clone();
         if self.command("project.load", json!({ "path": path })).is_some() {
+            self.diagnostic_taps.clear(); self.selected_diagnostic = None;
             self.restore_ui_document();
             self.viewer_node = self.snapshot().nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer)).map(|node| node.id);
             self.loaded_layout_pending = true;
@@ -5269,6 +5287,7 @@ impl ComposeCraftApp {
     }
 
     fn add_node_kind_at(&mut self, kind: &str, pointer: Option<Pos2>) {
+        if kind == "diagnostics" { self.create_diagnostic_tap(pointer, None); return; }
         if let Some((label, op)) = self.node_template(kind) {
             let position = pointer.and_then(|pointer| self.graph_canvas.and_then(|canvas| Self::graph_point_under_cursor(canvas, self.graph_pan, self.graph_zoom, pointer)));
             self.add_node(label, op);
@@ -5315,6 +5334,7 @@ impl ComposeCraftApp {
     }
 
     fn create_after_or_replace(&mut self, original: NodeId, kind: &str, replace: bool) {
+        if kind == "diagnostics" { self.create_diagnostic_tap(None, Some((original, 0))); return; }
         let Some((label, op)) = self.node_template(kind) else { return };
         if kind == "anim_curve" { self.add_node(label,op); return; }
         if replace {
@@ -5408,12 +5428,14 @@ impl ComposeCraftApp {
     }
 
     fn select_only(&mut self, id: NodeId) {
+        self.selected_diagnostic = None;
         self.selected_nodes.clear();
         self.selected_nodes.insert(id);
         self.selected = Some(id);
     }
 
     fn clear_selection(&mut self) {
+        self.selected_diagnostic = None;
         self.selected = None;
         self.selected_nodes.clear();
     }
@@ -5497,6 +5519,7 @@ impl ComposeCraftApp {
     }
 
     fn delete_selected(&mut self) {
+        if let Some(id) = self.selected_diagnostic.take() { self.diagnostic_taps.retain(|tap| tap.id != id); return; }
         let graph = self.snapshot();
         let ids: Vec<_> = graph.nodes().iter().filter(|node| self.selected_nodes.contains(&node.id)).map(|node| node.id).collect();
         if ids.is_empty() { return; }
@@ -6065,7 +6088,11 @@ impl ComposeCraftApp {
                 }
             }
         }
-        if background_response.drag_started() && self.moving_port.is_none() && self.dragged_node.is_none() {
+        self.draw_diagnostic_taps(ui, &graph, rect);
+        let hovering_diagnostic = ui.ctx().pointer_hover_pos().is_some_and(|pointer| self.diagnostic_taps.iter().filter(|tap| tap.scope == self.container_path).any(|tap| {
+            Rect::from_min_size(rect.min + self.graph_pan + Vec2::new(tap.position[0], tap.position[1]) * zoom, Vec2::new(168.0, 80.0) * zoom).expand(12.0 * zoom).contains(pointer)
+        }));
+        if background_response.drag_started() && !hovering_diagnostic && self.moving_port.is_none() && self.dragged_node.is_none() {
             if let Some(pointer) = background_response.interact_pointer_pos() {
                 let closest = routes.iter().filter_map(|(from, to, input, route)| {
                     if route.len() < 2 { return None; }
@@ -6251,14 +6278,14 @@ impl ComposeCraftApp {
                 self.marquee_base.clear();
             }
         }
-        if background_response.clicked() && self.pending_source.is_none() && self.pending_input.is_none() && self.marquee_start.is_none() { self.clear_selection(); }
+        if background_response.clicked() && !hovering_diagnostic && self.pending_source.is_none() && self.pending_input.is_none() && self.marquee_start.is_none() { self.clear_selection(); }
         if background_response.secondary_clicked() {
             let pointer = ui.ctx().pointer_hover_pos();
-            if !pointer.is_some_and(|point| graph.nodes().iter().enumerate().any(|(index, node)| rect_of(node, self.position(node.id, index)).contains(point))) {
+            if !hovering_diagnostic && !pointer.is_some_and(|point| graph.nodes().iter().enumerate().any(|(index, node)| rect_of(node, self.position(node.id, index)).contains(point))) {
                 self.graph_context_anchor = pointer.or(Some(rect.center()));
             }
         }
-        background_response.context_menu(|ui| self.graph_context_menu(ui, None));
+        if !hovering_diagnostic { background_response.context_menu(|ui| self.graph_context_menu(ui, None)); }
     }
 
     fn python_startup(&mut self) {
@@ -6439,7 +6466,8 @@ impl ComposeCraftApp {
         let graph = self.snapshot();
         let blocks = self.inspector_blocks.clone();
         egui::ScrollArea::vertical().id_salt("composecraft-properties-scroll").auto_shrink([false, false]).show(ui, |ui| {
-            if blocks.is_empty() {
+            if let Some(id) = self.selected_diagnostic { self.diagnostic_properties(ui, id); }
+            if blocks.is_empty() && self.selected_diagnostic.is_none() {
                 ui.add_space(4.0);
                 ui.weak("Select a node to edit its parameters.");
             }
@@ -6501,6 +6529,173 @@ impl ComposeCraftApp {
         });
     }
 
+}
+
+impl ComposeCraftApp {
+    fn create_diagnostic_tap(&mut self, pointer: Option<Pos2>, connection: Option<(NodeId, usize)>) {
+        let position = pointer.and_then(|point| self.graph_canvas.and_then(|canvas| Self::graph_point_under_cursor(canvas, self.graph_pan, self.graph_zoom, point)))
+            .or_else(|| connection.and_then(|(id, _)| self.node_positions.get(&id).copied().map(|position| position + Vec2::new(210.0, 80.0))))
+            .unwrap_or(Pos2::new(320.0, 170.0));
+        let id = self.diagnostic_next_id;
+        self.diagnostic_next_id = self.diagnostic_next_id.saturating_add(1);
+        let mut tap = DiagnosticTap::new(id, self.container_path.clone(), [position.x, position.y]);
+        let connected = connection.is_some_and(|(node, output)| tap.connect(&self.snapshot(), node, output));
+        self.diagnostic_taps.push(tap);
+        self.clear_selection();
+        self.selected_diagnostic = Some(id);
+        if connected { self.queue_diagnostic_probe(id); }
+    }
+
+    fn queue_diagnostic_probe(&mut self, id: u64) {
+        let Some(tap) = self.diagnostic_taps.iter_mut().find(|tap| tap.id == id) else { return; };
+        let Some(input) = tap.source else { self.diagnostics.push(format!("Diagnostics tap #{id}: no input connected")); self.show_diagnostics = true; return; };
+        tap.generation = tap.generation.wrapping_add(1);
+        let generation = tap.generation;
+        let scope = tap.scope.clone();
+        let (graph, settings) = {
+            let controller = self.controller.lock().expect("controller lock");
+            (controller.scoped_graph(&scope).unwrap_or_default(), controller.settings().clone())
+        };
+        let frame = self.timeline_channel.frame();
+        let mut graph = graph;
+        if let Some(session) = self.effect_session.as_ref() {
+            if let Ok(context) = session.context_node(graph.context_fields(), frame, self.timeline_channel.time()) { graph.set_context_override(context); }
+        }
+        let native_curves: Vec<Value> = self.effect_session.as_ref().map(|session| session.native_curves().iter().filter_map(|curve| {
+                let mut value = serde_json::to_value(curve).ok()?;
+                if let Some(object) = value.as_object_mut() { object.insert("name".into(), Value::String(composition_core::native_curve_name(curve).to_owned())); }
+                Some(value)
+            }).collect())
+            .or_else(|| self.composition.as_ref().and_then(|runtime| runtime.native_curves()).map(|curves| curves.iter().filter_map(|curve| {
+                let mut value = serde_json::to_value(curve).ok()?;
+                if let Some(object) = value.as_object_mut() { object.insert("name".into(), Value::String(composition_core::native_curve_name(curve).to_owned())); }
+                Some(value)
+            }).collect()))
+            .unwrap_or_default();
+        let external: Arc<dyn composition_node_api::ExternalSource> = if let Some(source) = self.composition.as_ref().and_then(CompositionRuntime::diagnostic_source) {
+            source
+        } else if let Some(session) = self.effect_session.as_ref() {
+            let reader = graph.nodes().iter().find(|node| node.name == composecraft_runtime::INPUT_NAME).map(|node| node.id);
+            match reader {
+                Some(reader) => {
+                    let raster = session.float_raster().map(|(width, height, _frame, rgba)| (*width, *height, rgba.clone()));
+                    Arc::new(transient_diagnostics::HostFileSource::new(Arc::new(graph.clone()), reader, raster))
+                }
+                None => transient_diagnostics::file_source(Arc::new(graph.clone())),
+            }
+        } else {
+            transient_diagnostics::file_source(Arc::new(graph.clone()))
+        };
+        let sender = self.diagnostic_sender.clone();
+        std::thread::spawn(move || {
+            let message = match transient_diagnostics::probe(graph, settings, input, frame, external, native_curves) {
+                Ok(summary) => summary,
+                Err(error) => format!("Diagnostics tap #{id}: failed to sample input: {error}"),
+            };
+            let _ = sender.send((id, generation, message));
+        });
+    }
+
+    fn collect_diagnostic_reports(&mut self, ctx: &egui::Context) {
+        while let Ok((id, generation, message)) = self.diagnostic_receiver.try_recv() {
+            if let Some(tap) = self.diagnostic_taps.iter_mut().find(|tap| tap.id == id && tap.generation == generation) {
+                tap.last_report = Some(message.clone());
+                self.diagnostics.push(format!("[Editor Diagnostics #{}] {}", id, message));
+                self.show_diagnostics = true;
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn diagnostic_properties(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some(tap) = self.diagnostic_taps.iter().find(|tap| tap.id == id).cloned() else { return; };
+        egui::Frame::NONE.fill(Color32::from_rgb(38, 43, 51)).stroke(Stroke::new(1.0, Color32::from_rgb(103, 156, 207))).corner_radius(egui::CornerRadius::same(6)).inner_margin(10.0).show(ui, |ui| {
+            ui.strong(format!("Diagnostics #{}", id));
+            ui.weak("Editor-only. Not saved, rendered, exported or transmitted.");
+            ui.separator();
+            let graph = self.controller.lock().expect("controller lock").scoped_graph(&tap.scope).unwrap_or_default();
+            let source = tap.source.and_then(|(node, output)| graph.node(node).map(|node| format!("{} / output {}", node.name, output))).unwrap_or("Not connected".into());
+            ui.monospace(format!("Input: {source}"));
+            if ui.button("Log Input Now").on_hover_text("Read the connected output once and append its types, channels and geometry to Diagnostics").clicked() {
+                self.queue_diagnostic_probe(id);
+            }
+            if ui.button("Show Diagnostics").clicked() { self.show_diagnostics = true; }
+            if ui.button("Disconnect").clicked() {
+                if let Some(tap) = self.diagnostic_taps.iter_mut().find(|tap| tap.id == id) { tap.source = None; tap.generation = tap.generation.wrapping_add(1); tap.last_report = None; }
+            }
+            if let Some(last) = tap.last_report { ui.separator(); ui.label("Last snapshot:"); ui.monospace(last); }
+            if ui.button("Remove Diagnostics Node").clicked() {
+                self.diagnostic_taps.retain(|tap| tap.id != id);
+                self.selected_diagnostic = None;
+            }
+        });
+    }
+
+    fn draw_diagnostic_taps(&mut self, ui: &mut egui::Ui, graph: &Graph, canvas: Rect) {
+        let zoom = self.graph_zoom;
+        let pan = self.graph_pan;
+        let rect_for = |position: [f32; 2]| Rect::from_min_size(canvas.min + pan + Vec2::new(position[0], position[1]) * zoom, Vec2::new(168.0, 80.0) * zoom);
+        let visible: Vec<DiagnosticTap> = self.diagnostic_taps.iter().filter(|tap| tap.scope == self.container_path).cloned().collect();
+        let painter = ui.painter_at(canvas);
+        let mut requests = Vec::new();
+        let mut deletes = Vec::new();
+        for tap in visible {
+            let box_rect = rect_for(tap.position);
+            let input_point = box_rect.center_top();
+            if let Some((source_id, output)) = tap.source {
+                if let (Some(source), Some(position), Some(ports)) = (graph.node(source_id), self.node_positions.get(&source_id), self.node_ports.get(&source_id)) {
+                    let source_size = Vec2::new(if matches!(source.op, NodeOp::SdfMeta { .. }) { 168.0_f32.max(source.inputs.len() as f32 * 55.0) } else { 168.0 }, if matches!(source.op, NodeOp::Read { .. } | NodeOp::Ramp { .. }) { 144.0 } else { 80.0 }) * zoom;
+                    let source_rect = Rect::from_min_size(canvas.min + self.graph_pan + position.to_vec2() * zoom, source_size);
+                    if let Some(source_port) = ports.output_port(output) {
+                        let start = Self::port_at(source_rect, source_port);
+                        let route = Self::wire_route(start, source_port.side, input_point, Side::Top, zoom);
+                        for pair in route.windows(2) { painter.line_segment([pair[0], pair[1]], Stroke::new(1.8, Color32::from_rgb(105, 183, 224))); }
+                    }
+                }
+            }
+            let border = if self.selected_diagnostic == Some(tap.id) { Color32::from_rgb(177, 229, 255) } else { Color32::from_rgb(86, 153, 191) };
+            painter.rect_filled(box_rect, egui::CornerRadius::same(4), Color32::from_rgb(39, 49, 61));
+            painter.rect_stroke(box_rect, egui::CornerRadius::same(4), Stroke::new(if self.selected_diagnostic == Some(tap.id) { 2.0 } else { 1.0 }, border), egui::StrokeKind::Outside);
+            painter.rect_filled(Rect::from_min_size(box_rect.min, Vec2::new(box_rect.width(), 27.0 * zoom)), egui::CornerRadius::same(3), Color32::from_rgb(49, 99, 137));
+            painter.text(box_rect.min + Vec2::new(9.0, 5.0) * zoom, egui::Align2::LEFT_TOP, "Diagnostics", FontId::proportional(14.0 * zoom), Color32::WHITE);
+            painter.text(box_rect.min + Vec2::new(9.0, 43.0) * zoom, egui::Align2::LEFT_TOP, "Editor only · no output", FontId::proportional(10.0 * zoom), Color32::LIGHT_GRAY);
+            painter.circle_filled(input_point, (5.0 * zoom).max(3.0), Color32::from_rgb(131, 209, 240));
+            let body = ui.interact(box_rect, egui::Id::unique(("editor-diagnostics", tap.id)), Sense::click_and_drag());
+            if body.clicked() {
+                self.clear_selection();
+                self.selected_diagnostic = Some(tap.id);
+            }
+            if body.dragged() && !ui.ctx().input(|input| input.pointer.middle_down()) {
+                let delta = ui.ctx().input(|input| input.pointer.delta()) / zoom;
+                if let Some(target) = self.diagnostic_taps.iter_mut().find(|candidate| candidate.id == tap.id) { target.position[0] += delta.x; target.position[1] += delta.y; }
+            }
+            body.context_menu(|ui| {
+                if ui.button("Log Input Now").clicked() { requests.push(tap.id); ui.close(); }
+                if ui.button("Remove Diagnostics").clicked() { deletes.push(tap.id); ui.close(); }
+            });
+            let port = ui.interact(Rect::from_center_size(input_point, Vec2::splat((19.0 * zoom).max(12.0))), egui::Id::unique(("editor-diagnostics-input", tap.id)), Sense::click_and_drag()).on_hover_text("Any upstream output · diagnostic only");
+            let released_near = self.wire_dragging && ui.ctx().input(|input| input.pointer.primary_released()) && ui.ctx().pointer_hover_pos().is_some_and(|pointer| pointer.distance(input_point) <= (13.0 * zoom).max(11.0));
+            if port.clicked() || released_near {
+                if let Some(source) = self.pending_source {
+                    if let Some(target) = self.diagnostic_taps.iter_mut().find(|candidate| candidate.id == tap.id) {
+                        if target.connect(graph, source, self.pending_source_output) {
+                            requests.push(tap.id);
+                            self.clear_selection();
+                            self.selected_diagnostic = Some(tap.id);
+                        }
+                    }
+                    self.pending_source = None;
+                    self.wire_dragging = false;
+                    self.rewire_original = None;
+                }
+            }
+        }
+        for id in deletes {
+            self.diagnostic_taps.retain(|tap| tap.id != id);
+            if self.selected_diagnostic == Some(id) { self.selected_diagnostic = None; }
+        }
+        for id in requests { self.queue_diagnostic_probe(id); }
+    }
 }
 
 impl eframe::App for ComposeCraftApp {
@@ -6584,6 +6779,7 @@ impl eframe::App for ComposeCraftApp {
             }
         }
         self.python_editor.save(false);
+        self.collect_diagnostic_reports(&ctx);
         let shortcuts = !ctx.egui_wants_keyboard_input() && !self.console_active;
         if shortcuts {
             let shift = ctx.input(|input| input.modifiers.shift);

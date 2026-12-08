@@ -1,4 +1,4 @@
-use composition_core::{NodeOp, PreparedGraph, RenderSettings};
+use composition_core::{ContextFields, ContextNode, NodeOp, PreparedGraph, RenderSettings};
 use composecraft_automation::Controller;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -12,6 +12,8 @@ pub(crate) struct EffectFileSession {
     native_curves: Vec<composition_core::CurveFile>,
     layer_bounds: Option<[u32; 4]>,
     host_timing: Option<(i32, f64)>,
+    host_context: Option<ContextFields>,
+    host_selectors: Option<ContextFields>,
     pub(crate) title: String,
     published_semantics: String,
     published_document: String,
@@ -20,7 +22,7 @@ pub(crate) struct EffectFileSession {
 
 impl EffectFileSession {
     pub(crate) fn new(path: impl Into<PathBuf>, title: String, raster_path: Option<PathBuf>) -> Self {
-        Self { path: path.into(), raster_path, raster_version: None, float_raster: None, native_curves: Vec::new(), layer_bounds: None, host_timing: None, title, published_semantics: String::new(), published_document: String::new(), published_tweak_generation: None }
+        Self { path: path.into(), raster_path, raster_version: None, float_raster: None, native_curves: Vec::new(), layer_bounds: None, host_timing: None, host_context: None, host_selectors: None, title, published_semantics: String::new(), published_document: String::new(), published_tweak_generation: None }
     }
 
     pub(crate) fn native_curves(&self) -> &[composition_core::CurveFile] { &self.native_curves }
@@ -31,6 +33,41 @@ impl EffectFileSession {
     pub(crate) fn host_timing(&self) -> Option<(i32,f64)> { self.host_timing }
     pub(crate) fn raster_path(&self) -> Option<&std::path::Path> { self.raster_path.as_deref() }
 
+    /// Host values are transient: only merge resolved geometry while the host
+    /// frame and the authored selectors match. Never publish these values as
+    /// the editor's JSON selectors or replace the user's in-progress draft.
+    pub(crate) fn preview_fields(&self, authored: &ContextFields, frame: i32) -> ContextFields {
+        let mut fields = authored.clone();
+        if self.host_timing.map(|(host_frame, _)| host_frame) != Some(frame) { return fields; }
+        let (Some(host), Some(selectors)) = (&self.host_context, &self.host_selectors) else { return fields; };
+        let mut matched = false;
+        for key in ["geometry:points", "geometry:frames"] {
+            if let (Some(requested), Some(original), Some(resolved)) = (authored.get(key), selectors.get(key), host.get(key)) {
+                if requested == original {
+                    fields.insert(key.to_owned(), resolved.clone());
+                    matched = true;
+                }
+            }
+        }
+        if matched {
+            if let Some(missing) = host.get("geometry:missing") { fields.insert("geometry:missing".into(), missing.clone()); }
+        }
+        fields
+    }
+
+    pub(crate) fn resolved_geometry_preview(&self, authored: &ContextFields, frame: i32) -> Option<ContextFields> {
+        let resolved = self.preview_fields(authored, frame);
+        let mut selected = ContextFields::new();
+        for key in ["geometry:points", "geometry:frames", "geometry:missing"] {
+            if let Some(value) = resolved.get(key).filter(|value| value.is_object()) { selected.insert(key.to_owned(), value.clone()); }
+        }
+        (!selected.is_empty()).then_some(selected)
+    }
+
+    pub(crate) fn context_node(&self, authored: &ContextFields, frame: i32, time: f64) -> Result<ContextNode, String> {
+        ContextNode::new(frame, time, self.preview_fields(authored, frame))
+    }
+
     fn refresh_bounds(&mut self) {
         let Some(path) = &self.raster_path else { return; };
         let bounds_path = path.with_extension("bounds.json");
@@ -39,6 +76,9 @@ impl EffectFileSession {
         let Ok(bytes) = std::fs::read(bounds_path) else { return; };
         let Ok(data) = serde_json::from_slice::<Value>(&bytes) else { return; };
         self.host_timing = data.get("context").and_then(|c| Some((i32::try_from(c.get("frame")?.as_i64()?).ok()?, c.get("time")?.as_f64().filter(|v| v.is_finite())?)));
+        self.host_context = data.get("context").and_then(|c| serde_json::from_value::<ContextFields>(c.clone()).ok());
+        if let Some(fields) = &mut self.host_context { fields.remove("frame"); fields.remove("time"); }
+        self.host_selectors = data.get("context_selectors").and_then(|c| serde_json::from_value::<ContextFields>(c.clone()).ok());
         let parsed = data.get("layer_bounds").or_else(|| data.get("bounds")).and_then(Value::as_array).filter(|bounds| bounds.len() == 4).and_then(|values| {
             let bounds: Vec<u32> = values.iter().map(|value| value.as_u64().and_then(|n| u32::try_from(n).ok())).collect::<Option<_>>()?;
             let canvas = data.get("canvas")?.as_array().filter(|size| size.len() == 2)?;
@@ -140,6 +180,29 @@ impl EffectFileSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resolved_geometry_is_preview_only_and_never_replaces_selectors() {
+        let mut session = EffectFileSession::new("unused.json", "Demo".into(), None);
+        session.host_timing = Some((17, 17.5));
+        session.host_context = Some(serde_json::from_value(json!({
+            "geometry:points": {"Hand": [35.0, 24.0]},
+            "geometry:frames": {"Hand": [[1.0, 0.0, 35.0], [0.0, 1.0, 24.0], [0.0, 0.0, 1.0]]},
+            "geometry:missing": {"geometry:points": ["Missing"]}
+        })).unwrap());
+        let authored: ContextFields = serde_json::from_value(json!({
+            "geometry:points": ["Hand"], "geometry:frames": ["Hand"]
+        })).unwrap();
+        session.host_selectors = Some(authored.clone());
+        let preview = session.preview_fields(&authored, 17);
+        assert_eq!(preview["geometry:points"]["Hand"], json!([35.0, 24.0]));
+        assert_eq!(authored["geometry:points"], json!(["Hand"]));
+        assert_eq!(session.preview_fields(&authored, 18), authored);
+        let mut changed = authored.clone();
+        changed.insert("geometry:points".into(), json!(["Other"]));
+        assert_eq!(session.preview_fields(&changed, 17)["geometry:points"], json!(["Other"]));
+        assert_eq!(session.preview_fields(&changed, 17)["geometry:frames"]["Hand"][0][2], 35.0);
+    }
+
     #[test]
     fn temporary_tweaks_use_a_separate_host_sidecar() {
         let filename = format!("composecraft-fx-tweaks-{}-{}.json", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());

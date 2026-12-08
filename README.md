@@ -200,3 +200,6 @@ ComposeCraft is distributed under **MIT OR Apache-2.0**; see
 
 ComposeCraft is an independent project with its own visual workflow, Rust rendering engine,
 and reusable libraries for compositing and native curve geometry.
+
+
+**CC-R124 source candidate:** [AniCraft geometry Context exchange and live preview](docs/geometry-context.md) (named points, frames, curves without baking values into the authored graph).

@@ -1,3 +1,5 @@
+> Current source candidate CC-R124: [named AniCraft geometry Context](geometry-context.md). Historical CORE-Rxx requirements below are background, not active build pins; the runtime uses GitHub `main`.
+
 # ComposeCraft R12.62 — Context and AnimCurve
 
 Requires Craft Compositor CORE-R22. Update Git/Cargo resolution or use a local override; vendored historical directories are not active workspace crates.

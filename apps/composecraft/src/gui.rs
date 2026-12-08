@@ -719,6 +719,11 @@ impl ComposeCraftApp {
         egui::Window::new("Context").open(&mut open).default_width(380.0).show(ctx, |ui| {
             ui.label(format!("frame: {frame}    time: {time:.6}"));
             ui.weak("Additional JSON fields (frame and time are read-only)");
+            if let Some(resolved) = self.effect_session.as_ref().and_then(|session| session.resolved_geometry_preview(graph.context_fields(), frame)) {
+                egui::CollapsingHeader::new("AniCraft geometry (live preview, read-only)").show(ui, |ui| {
+                    ui.monospace(serde_json::to_string_pretty(&resolved).unwrap_or_default());
+                });
+            }
             if let Ok(context) = composition_core::ContextNode::new(frame,time,graph.context_fields().clone()) {
                 for (name,value) in context.parameters() {
                     ui.add(egui::Label::new(format!("{name}: {value}")).sense(Sense::click())).context_menu(|ui| {
@@ -1978,7 +1983,10 @@ impl ComposeCraftApp {
         let frame = self.timeline_channel.frame();
         let render_frame = self.render_frame_for_timeline(frame);
         let fields = self.controller.lock().expect("controller lock").graph().context_fields().clone();
-        if let Ok(context) = composition_core::ContextNode::new(frame,self.timeline_channel.time(),fields) { original.set_context_override(context); }
+        let context = if let Some(session) = &self.effect_session {
+            session.context_node(&fields, frame, self.timeline_channel.time())
+        } else { composition_core::ContextNode::new(frame,self.timeline_channel.time(),fields) };
+        if let Ok(context) = context { original.set_context_override(context); }
         let graph = match Self::remote_preview_graph(&original, &source) {
             Ok(graph) => graph,
             Err(error) => { self.cancel_viewer_render(); self.status = format!("Remote Viewer: {error}"); return; }

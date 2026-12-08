@@ -3604,12 +3604,16 @@ impl ComposeCraftApp {
                 });
                 ui.weak("Integrates local positions and velocities; removes particles at their lifetime. No FPS conversion.");
             }
-            NodeOp::ParticleRender { mode, size_scale, velocity_scale } => {
+            NodeOp::ParticleRender { mode, size_scale, velocity_scale, operation } => {
                 ui.label("Particle Render — CPU linear premultiplied RGBA");
                 changed |= Self::enum_dropdown(ui, (node.id, "particle-render-mode"), mode, &[("Points", ParticleRenderMode::Points), ("Circles", ParticleRenderMode::Circles), ("Velocity strokes", ParticleRenderMode::Streaks)]);
+                ui.horizontal(|ui| {
+                    ui.label("Blend with raster");
+                    changed |= Self::enum_dropdown(ui, (node.id, "particle-blend"), operation, &[("Over", MergeOperation::Over), ("On Top", MergeOperation::OnTop), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference)]);
+                });
                 changed |= Self::scalar_parameter_row(ui, node.id, "Size scale", size_scale, 0.0, 1000.0, false);
                 changed |= Self::scalar_parameter_row(ui, node.id, "Velocity stroke scale", velocity_scale, 0.0, 1000.0, false);
-                ui.weak("Reads the particle system transform. Output includes both RGBA raster and particles metadata.");
+                ui.weak("Composites particles with the incoming raster (or the optional second raster input), using the selected blend mode. With no raster, starts transparent. Particle attributes remain editable downstream.");
             }
             NodeOp::Push { max_frames, fallback_frame } => {
                 ui.label("Push — frame-indexed packet cache (RAM only)");

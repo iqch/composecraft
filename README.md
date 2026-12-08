@@ -1,3 +1,7 @@
+## CC-R130 — Particle Render blends and source birth colors
+
+The Particle Render inspector now offers `Blend with raster` (Over / On Top / Behind / Plus / Multiply / Screen / Difference) and a second optional `Background raster` input. Emitter controls continue to provide a multiplier `Particle Color`: the actual initial particle color is the source curve/raster color times that multiplier. Particle attributes remain editable downstream. Requires compatible changes from `craft-compositor/main` (CORE-R49); no release pin is added. This is an uncompiled source change pending verification.
+
 ## Particle Emit / Particle Simulate / Particle Render (CC-R129)
 
 The working graph nodes and temporary Diagnostics inspection of typed ParticleSystem packets are described in [particle documentation](docs/particles.md). This update requires Craft-Compositor CORE-R45 on GitHub main. Rust and Windows GUI compilation have not been verified.

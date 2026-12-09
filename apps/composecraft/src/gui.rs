@@ -2022,6 +2022,7 @@ impl ComposeCraftApp {
         self.dirty = false;
         self.viewer_job = Some(ViewerJob { output, frame, key: String::new(), trace: false, remote: true, live_writer: false });
         self.viewer_server.submit(ctx, move |cancelled| {
+            if std::env::var("COMPOSECRAFT_NODE_DIAGNOSTICS").is_ok_and(|value| value.eq_ignore_ascii_case("ON")) { composition_engine::clear_node_diagnostics_for_frame(frame); }
             let (image, area) = if let Some((width, height, pixels)) = float_raster {
                 composecraft_runtime::render_branch_with_native_curves(&original, output, width, height, render_frame, &pixels, &native_curves).and_then(composecraft_runtime::crop_for_viewer).map(|(image, area)| (Arc::new(image), area))?
             } else { render_preview_snapshot(&graph, &settings, output, render_frame, workers, cancelled)? };
@@ -2178,6 +2179,7 @@ impl ComposeCraftApp {
             let frame = evaluation.frame;
             self.viewer_job = Some(ViewerJob { output, frame, key: attempt_key, trace: trace_ofx, remote: false, live_writer: false });
             self.viewer_server.submit(ctx, move |cancelled| {
+                if std::env::var("COMPOSECRAFT_NODE_DIAGNOSTICS").is_ok_and(|value| value.eq_ignore_ascii_case("ON")) { composition_engine::clear_node_diagnostics_for_frame(frame); }
                 let (image, area) = render_preview_snapshot(&render_graph, &settings, output, frame, workers, cancelled)?;
                 Ok(Self::viewer_image(image, area, channels))
             });
@@ -2204,6 +2206,7 @@ impl ComposeCraftApp {
         let frame = evaluation.frame;
         self.viewer_job = Some(ViewerJob { output, frame, key: attempt_key, trace: trace_ofx, remote: false, live_writer: true });
         self.viewer_server.submit(ctx, move |_| {
+            if std::env::var("COMPOSECRAFT_NODE_DIAGNOSTICS").is_ok_and(|value| value.eq_ignore_ascii_case("ON")) { composition_engine::clear_node_diagnostics_for_frame(frame); }
             let (image, area) = display_prepared_viewer(executor.as_ref(), &render_graph, output, frame, prepared.as_ref())?;
             Ok(Self::viewer_image(image, area, channels))
         });

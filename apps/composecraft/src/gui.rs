@@ -32,7 +32,7 @@ use python_editor::PythonEditor;
 #[path = "timeline_channel.rs"]
 mod timeline_channel;
 use timeline_channel::{FrameChanged, FrameSubscription, TimelineChannel};
-use composition_engine::EvaluationContext;
+use composition_engine::{EvaluationContext, NodeExecutionStats};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -394,6 +394,8 @@ struct ComposeCraftApp {
     viewer_server: RenderServer<ViewerImage>,
     viewer_job: Option<ViewerJob>,
     writer_refresh_pending: bool,
+    node_diagnostics_display: HashMap<i32, HashMap<NodeId, NodeExecutionStats>>,
+    viewer_aborted: Option<(i32, String)>,
     thumbnail_server: RenderServer<egui::ColorImage>,
     thumbnail_job: Option<(NodeId, i32, String, String)>,
     dirty: bool,
@@ -581,6 +583,8 @@ impl ComposeCraftApp {
             viewer_server: RenderServer::new("composecraft-viewer"),
             viewer_job: None,
             writer_refresh_pending: false,
+            node_diagnostics_display: HashMap::new(),
+            viewer_aborted: None,
             thumbnail_server: RenderServer::new("composecraft-thumbnail"),
             thumbnail_job: None,
             dirty: true,
@@ -993,6 +997,8 @@ impl ComposeCraftApp {
     }
 
     fn after_document_change(&mut self) {
+        self.node_diagnostics_display.clear();
+        self.viewer_aborted = None;
         self.timeline_channel.set_frame(self.timeline_channel.frame());
         self.diagnostic_taps.clear(); self.selected_diagnostic = None;
         self.binding_overlay_nodes.clear();
@@ -1946,6 +1952,26 @@ impl ComposeCraftApp {
         self.writer_refresh_pending = false;
     }
 
+    // Completed values persist while a later Viewer job resets the engine's
+    // counters and fills new ROI strips. Never overwrite a displayed result
+    // with the empty map between render submissions.
+    fn store_completed_node_diagnostics(cache: &mut HashMap<i32, HashMap<NodeId, NodeExecutionStats>>, frame: i32, completed: HashMap<NodeId, NodeExecutionStats>) {
+        if completed.is_empty() { return; }
+        if cache.len() >= 32 && !cache.contains_key(&frame) {
+            if let Some(oldest) = cache.keys().copied().min() { cache.remove(&oldest); }
+        }
+        cache.insert(frame, completed);
+    }
+
+    fn remember_node_diagnostics(&mut self, frame: i32) {
+        if !std::env::var("COMPOSECRAFT_NODE_DIAGNOSTICS").is_ok_and(|value| value.eq_ignore_ascii_case("ON")) { return; }
+        Self::store_completed_node_diagnostics(&mut self.node_diagnostics_display, frame, composition_engine::node_diagnostics_for_frame(frame));
+    }
+
+    fn viewer_needs_snapshot(playing: bool, pending_tweaks: bool, fractional: bool, spatial: bool, temporary: bool, writer_connected: bool) -> bool {
+        playing || pending_tweaks || fractional || spatial || temporary || !writer_connected
+    }
+
     fn viewer_image(frame: Arc<composition_core::Frame>, area: [u32; 4], channels: &str) -> ViewerImage {
         let image = if frame.width == 0 || frame.height == 0 || frame.pixels.is_empty() { None } else { Some(Self::rendered_frame_image(&frame, channels)) };
         ViewerImage { dimensions: [frame.width, frame.height], area, image }
@@ -1965,6 +1991,7 @@ impl ComposeCraftApp {
                     if job.trace { self.diagnostics.push(format!("VIEWER OK output={} frame={} size={}x{}", job.output, job.frame, rendered.dimensions[0], rendered.dimensions[1])); }
                     if self.status.starts_with("Viewer:") || self.status.starts_with("Remote Viewer:") { self.status.clear(); }
                     self.preview = Some(ctx.load_texture(if job.remote { "anicraft-viewer-preview" } else { "compositor-preview" }, image, egui::TextureOptions::LINEAR));
+                    self.remember_node_diagnostics(job.frame);
                 } else { self.status = "Viewer: no raster pixels available".into(); }
             }
             Err(error) => {
@@ -2079,6 +2106,10 @@ impl ComposeCraftApp {
             return;
         }
         if self.composition_mode { return; }
+        // Publish an already completed result before new Writer progress can
+        // mark the Viewer dirty and supersede that result. This also preserves
+        // its finished node diagnostics on the graph.
+        self.poll_viewer_render(ctx);
         // Only clone the graph for spatial controls, not for every normal Viewer repaint.
         let spatial_candidate = self.temporary_viewer.is_none() && self.selected.is_some_and(|id| {
             if !self.container_path.is_empty() { true } else {
@@ -2095,7 +2126,7 @@ impl ComposeCraftApp {
             if controller.render_running() { ctx.request_repaint_after(Duration::from_millis(100)); }
             let output = self.viewer_node.filter(|id| controller.graph().node(*id).is_some()).or_else(|| controller.graph().nodes().iter().find(|node| matches!(node.op, NodeOp::Viewer)).map(|node| node.id));
             let output_key = spatial_preview.as_ref().map(|preview| controller.transient_output_dependency_key(&preview.graph, preview.viewer)).unwrap_or_else(|| output.map(|id| controller.output_dependency_key(id)).unwrap_or_default());
-            let revision = if spatial_preview.is_some() { 0 } else { output.map(|id| controller.output_preview_revision(id)).unwrap_or(0) };
+            let revision = if spatial_preview.is_some() || self.playing { 0 } else { output.map(|id| controller.output_preview_revision(id)).unwrap_or(0) };
             (revision, controller.graph_render_revision(), output_key)
         };
         if graph_revision != self.last_graph_revision {
@@ -2117,6 +2148,11 @@ impl ComposeCraftApp {
                 self.writer_refresh_pending = true;
             } else { self.dirty = true; }
         }
+        if self.viewer_aborted.as_ref().is_some_and(|(frame, key)| *frame == self.timeline_channel.frame() && *key == self.last_output_key) {
+            self.dirty = false;
+            return;
+        }
+        self.viewer_aborted = None;
         if !self.dirty { self.poll_viewer_render(ctx); return; }
         self.cancel_viewer_render();
         self.dirty = false;
@@ -2174,7 +2210,11 @@ impl ComposeCraftApp {
             }
         }
         let pending_tweaks = self.controller.lock().expect("controller lock").has_pending_tweaks();
-        if pending_tweaks || fractional || spatial_preview.is_some() || self.temporary_viewer.is_some() || composecraft_runtime::io_pipeline::connected_writer(&render_graph, output).is_none() {
+        // During playback, render the selected frame as a complete snapshot.
+        // Live Writer previews publish progressive bands; advancing the timeline
+        // while waiting on their revision events can leave the displayed frame
+        // unchanged even though the playhead moves.
+        if Self::viewer_needs_snapshot(self.playing, pending_tweaks, fractional, spatial_preview.is_some(), self.temporary_viewer.is_some(), composecraft_runtime::io_pipeline::connected_writer(&render_graph, output).is_some()) {
             let channels = self.viewer_channels;
             let frame = evaluation.frame;
             self.viewer_job = Some(ViewerJob { output, frame, key: attempt_key, trace: trace_ofx, remote: false, live_writer: false });
@@ -4793,7 +4833,6 @@ impl ComposeCraftApp {
             } else {
                 ui.strong(format!("Viewer{active_viewer}"));
             }
-            if self.viewer_server.has_work() { ui.weak("Rendering…"); }
             ui.separator();
             let mut viewer_index = 0;
             for node in graph.nodes().iter().filter(|node| matches!(node.op, NodeOp::Viewer) || (self.effect_session.is_none() && matches!(node.op, NodeOp::Output | NodeOp::Write { .. }))) {
@@ -4844,11 +4883,22 @@ impl ComposeCraftApp {
                         Err(error) => self.status = error,
                     }
                 }
-                self.viewer_failure_gate.clear(); self.dirty = true;
+                self.viewer_aborted = None; self.viewer_failure_gate.clear(); self.dirty = true;
             }
         });
         ui.separator();
         let (viewport, response) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        if response.hovered() && self.viewer_server.has_work() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Progress);
+            if !ui.ctx().egui_wants_keyboard_input() && ui.ctx().input(|input| input.key_pressed(egui::Key::Escape)) {
+                self.playing = false;
+                self.viewer_space_held = false;
+                self.viewer_aborted = Some((self.timeline_channel.frame(), self.last_output_key.clone()));
+                self.cancel_viewer_render();
+                self.dirty = false;
+                ui.ctx().request_repaint();
+            }
+        }
         let space_start_allowed = Self::canvas_owns_pointer(ui, viewport) && !ui.ctx().egui_wants_keyboard_input();
         let (space_pressed, space_down, no_modifiers) = ui.ctx().input(|input| (
             input.key_pressed(egui::Key::Space),
@@ -4858,6 +4908,7 @@ impl ComposeCraftApp {
         if Self::viewer_space_action(self.viewer_space_held, space_pressed, space_down, space_start_allowed && no_modifiers) == ViewerSpaceAction::Start {
             self.viewer_space_held = true;
             self.playing = true;
+            self.viewer_aborted = None;
             self.play_direction = 1;
             self.last_playback_step = Instant::now();
             ui.ctx().request_repaint();
@@ -5022,13 +5073,13 @@ impl ComposeCraftApp {
             if ui.small_button("|<").clicked() { self.set_timeline_frame(first); self.playing = false; }
             if ui.small_button("<").clicked() { self.set_timeline_frame((self.timeline_channel.frame() - 1).max(first)); self.playing = false; }
             if self.icon_assets.button(ui, "play-reverse", 14.0).on_hover_text(if self.playing && self.play_direction < 0 { "Stop reverse playback" } else { "Play backwards" }).clicked() {
-                if self.playing && self.play_direction < 0 { self.playing = false; } else { self.playing = true; self.play_direction = -1; }
+                if self.playing && self.play_direction < 0 { self.playing = false; } else { self.playing = true; self.viewer_aborted = None; self.play_direction = -1; }
                 self.last_playback_step = Instant::now();
             }
             let mut current_frame = self.timeline_channel.frame();
             if ui.add(egui::DragValue::new(&mut current_frame).range(first..=last).speed(1.0)).changed() { self.set_timeline_frame(current_frame); }
             if self.icon_assets.button(ui, "play", 14.0).on_hover_text(if self.playing && self.play_direction > 0 { "Stop playback" } else { "Play forwards" }).clicked() {
-                if self.playing && self.play_direction > 0 { self.playing = false; } else { self.playing = true; self.play_direction = 1; }
+                if self.playing && self.play_direction > 0 { self.playing = false; } else { self.playing = true; self.viewer_aborted = None; self.play_direction = 1; }
                 self.last_playback_step = Instant::now();
             }
             if ui.small_button(">").clicked() { self.set_timeline_frame((self.timeline_channel.frame() + 1).min(last)); self.playing = false; }
@@ -5039,6 +5090,7 @@ impl ComposeCraftApp {
     }
 
     fn timeline_position_changed(&mut self) {
+        self.viewer_aborted = None;
         if let Ok(mut controller) = self.controller.lock() { controller.execute("tweak.clear", &Value::Null).ok(); }
         self.cancel_viewer_render();
         self.viewer_failure_gate.clear();
@@ -6101,9 +6153,10 @@ impl ComposeCraftApp {
                 }
             }
         }
-        let node_diagnostics = if std::env::var("COMPOSECRAFT_NODE_DIAGNOSTICS").is_ok_and(|value| value.eq_ignore_ascii_case("ON")) {
-            composition_engine::node_diagnostics_for_frame(self.timeline_channel.frame())
-        } else { HashMap::new() };
+        // Only completed Viewer jobs update this persistent overlay. A new
+        // request clears engine counters asynchronously but never the last
+        // displayed result, eliminating flashing labels during progressive ROI.
+        let node_diagnostics = self.node_diagnostics_display.get(&self.timeline_channel.frame()).cloned();
         for (index, node) in graph.nodes().iter().enumerate() {
             let position = self.position(node.id, index);
             let box_rect = rect_of(node, position);
@@ -6115,7 +6168,7 @@ impl ComposeCraftApp {
             painter.text(box_rect.min + Vec2::new(9.0, 5.0) * zoom, egui::Align2::LEFT_TOP, &node.name, FontId::proportional(14.0 * zoom), Color32::WHITE);
             let summary = if node.disabled { "BYPASS".to_owned() } else if let NodeOp::Merge { operation, .. } = &node.op { Self::merge_operation_label(*operation).to_owned() } else if node.description.is_empty() { Self::node_kind(&node.op).to_owned() } else { node.description.chars().take(30).collect::<String>() };
             painter.text(box_rect.min + Vec2::new(9.0, 34.0) * zoom, egui::Align2::LEFT_TOP, summary, FontId::monospace(11.0 * zoom), Color32::LIGHT_GRAY);
-            if let Some(stats) = node_diagnostics.get(&node.id) {
+            if let Some(stats) = node_diagnostics.as_ref().and_then(|stats| stats.get(&node.id)) {
                 let label = format!("{}×  {:.3} ms  cache {}", stats.executions, stats.inclusive_ns as f64 / 1_000_000.0, stats.cache_hits);
                 painter.text(box_rect.min + Vec2::new(9.0, 53.0) * zoom, egui::Align2::LEFT_TOP, label, FontId::monospace(9.0 * zoom), Color32::from_rgb(189, 228, 181));
             }
@@ -7993,5 +8046,29 @@ mod permanent_viewer_shortcut_tests {
         assert!((on_screen_center.x - pointer.x).abs() < 0.001);
         assert!((on_screen_center.y - pointer.y).abs() < 0.001);
         assert!(ComposeCraftApp::graph_point_under_cursor(canvas, pan, zoom, Pos2::new(10.0, 10.0)).is_none());
+    }
+}
+
+#[cfg(test)]
+mod viewer_stability_regressions_r139 {
+    use super::*;
+
+    #[test]
+    fn playback_uses_completed_snapshot_even_when_writer_is_connected() {
+        // A live Writer preview is progressive; a played frame needs the
+        // completed snapshot before the playhead advances to another frame.
+        assert!(ComposeCraftApp::viewer_needs_snapshot(true, false, false, false, false, true));
+        assert!(!ComposeCraftApp::viewer_needs_snapshot(false, false, false, false, false, true));
+        assert!(ComposeCraftApp::viewer_needs_snapshot(false, false, false, false, false, false));
+    }
+
+    #[test]
+    fn empty_intermediate_diagnostics_cannot_erase_last_completed_overlay() {
+        let mut cached = HashMap::new();
+        let completed = HashMap::from([(7_u64, NodeExecutionStats { executions: 3, cache_hits: 2, inclusive_ns: 1234 })]);
+        ComposeCraftApp::store_completed_node_diagnostics(&mut cached, 18, completed);
+        ComposeCraftApp::store_completed_node_diagnostics(&mut cached, 18, HashMap::new());
+        assert_eq!(cached.get(&18).unwrap().get(&7).unwrap().executions, 3);
+        assert_eq!(cached.get(&18).unwrap().get(&7).unwrap().cache_hits, 2);
     }
 }

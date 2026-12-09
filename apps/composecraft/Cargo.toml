@@ -1,9 +1,22 @@
 [package]
 name = "composecraft"
 default-run = "composecraft"
+autobins = false
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[[bin]]
+name = "composecraft"
+path = "src/main.rs"
+
+[[bin]]
+name = "composecraft-cli"
+path = "src/bin/composecraft-cli.rs"
+
+[[bin]]
+name = "cc"
+path = "src/bin/cc.rs"
 
 [features]
 default = ["gui", "python"]

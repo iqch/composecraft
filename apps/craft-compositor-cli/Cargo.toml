@@ -1,0 +1,13 @@
+[package]
+name = "composecraft-cli-distribution"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standalone Craft Compositor CLI packaged alongside ComposeCraft"
+
+[[bin]]
+name = "craft-compositor_cli"
+path = "src/main.rs"
+
+[dependencies]
+craft-compositor-cli = { git = "https://github.com/iqch/craft-compositor", branch = "main" }

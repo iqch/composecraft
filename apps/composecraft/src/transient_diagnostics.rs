@@ -105,9 +105,16 @@ pub(crate) fn describe_packet(packet: &Packet) -> Vec<String> {
             Channel::Int2(point) => format!("point/int2 '{}' x={} y={}", name, point[0], point[1]),
             Channel::Animated(animation) => format!("animation '{}' keys={} first={:?} last={:?}", name, animation.samples.len(), animation.samples.first().map(|v| v.0), animation.samples.last().map(|v| v.0)),
             Channel::Binary(bytes) => format!("binary '{}' bytes={} (contents omitted)", name, bytes.len()),
-            Channel::Dirty(stamp) => format!("dirty stamp revision={}", stamp.revision),
+            Channel::Dirty(names) => format!("dirty [{}]", names.join(", ")),
             other => { let value = format!("{other:?}"); format!("channel '{}' {}", name, if value.len() <= 600 { value } else { format!("{}… [truncated]", value.chars().take(280).collect::<String>()) }) },
         };
+        let mut text = text;
+        if let Some(created) = packet.channel_origin(name) {
+            text.push_str(&format!(" | created node={} frame={} time={:.6}s timestamp={}ns", created.creator_node, created.frame, created.composition_time_seconds, created.created_unix_ns));
+        }
+        if let Some(modified) = packet.channel_last_modified(name) {
+            text.push_str(&format!(" | modified node={} frame={} time={:.6}s timestamp={}ns", modified.node, modified.frame, modified.composition_time_seconds, modified.timestamp_unix_ns));
+        }
         lines.push(text);
     }
     if lines.is_empty() { lines.push("Packet contains no named channels".to_string()); }

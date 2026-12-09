@@ -361,6 +361,11 @@ if not exist "%COMPOSECRAFT_BUILD_TARGET%\%~1\composecraft.exe" (
     exit /b 1
 )
 for %%I in ("%COMPOSECRAFT_BUILD_TARGET%\%~1\composecraft.exe") do echo [ComposeCraft output] %%~fI ^| size=%%~zI bytes ^| modified=%%~tI
+if not exist "%COMPOSECRAFT_BUILD_TARGET%\%~1\craft-compositor_cli.exe" (
+    echo ERROR: Cargo reported success but renderer executable is missing at "%COMPOSECRAFT_BUILD_TARGET%\%~1\craft-compositor_cli.exe".
+    exit /b 1
+)
+for %%I in ("%COMPOSECRAFT_BUILD_TARGET%\%~1\craft-compositor_cli.exe") do echo [ComposeCraft renderer] %%~fI ^| size=%%~zI bytes ^| modified=%%~tI
 exit /b 0
 
 :PREPARE_RUNTIME

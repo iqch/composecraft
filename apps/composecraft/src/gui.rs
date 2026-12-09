@@ -2947,7 +2947,8 @@ impl ComposeCraftApp {
                 ui.horizontal(|ui| { ui.label("Before"); changed |= Self::boundary_picker(ui, (node.id, "before"), before); });
                 ui.horizontal(|ui| { ui.label("After"); changed |= Self::boundary_picker(ui, (node.id, "after"), after); });
             }
-            NodeOp::Write { filename, first_frame, last_frame, frame_increment, format, force_resolution, roi_rows, delay, border, interpolation } => {
+            NodeOp::Write { filename, first_frame, last_frame, frame_increment, renderable, format, force_resolution, roi_rows, delay, border, interpolation } => {
+                changed |= ui.checkbox(renderable, "Renderable").on_hover_text("Participates in explicit render jobs and diagnostic HTTP rendering; Viewer is unaffected").changed();
                 let event = self.bind_node_timeline(node.id);
                 ui.weak(format!("{} = {} · revision {}", timeline_channel::FRAME_CHANNEL, event.frame, event.revision));
                 ui.label("File");
@@ -3004,7 +3005,7 @@ impl ComposeCraftApp {
                     ui.label("Interpolation");
                     changed |= Self::enum_dropdown(ui, (node.id, "writer-interp"), interpolation, &[("Nearest Point", InterpolationMode::NearestPoint), ("Bilinear", InterpolationMode::Bilinear), ("Bicubic", InterpolationMode::Bicubic)]);
                 });
-                if ui.button("Render This Write...").clicked() {
+                if ui.add_enabled(*renderable, egui::Button::new("Render This Write...")).clicked() {
                     self.command("render.enqueue", json!({"write":node.id}));
                     self.show_render_queue = true;
                 }
@@ -5543,7 +5544,7 @@ impl ComposeCraftApp {
 
     fn queue_writes(&mut self, selected_only: bool) {
         let writes: Vec<_> = self.snapshot().nodes().iter()
-            .filter(|node| matches!(node.op, NodeOp::Write { .. }) && (!selected_only || self.selected == Some(node.id)))
+            .filter(|node| matches!(node.op, NodeOp::Write { renderable: true, .. }) && (!selected_only || self.selected == Some(node.id)))
             .map(|node| node.id).collect();
         if writes.is_empty() {
             self.status = if selected_only { "Select a Write node to render".into() } else { "No Write nodes in graph".into() };
@@ -5747,7 +5748,7 @@ impl ComposeCraftApp {
             for node in writes {
                 ui.horizontal(|ui| {
                     ui.label(&node.name);
-                    if ui.button("Queue").clicked() { self.command("render.enqueue", json!({"write":node.id})); }
+                    if ui.add_enabled(matches!(node.op, NodeOp::Write { renderable: true, .. }), egui::Button::new("Queue")).clicked() { self.command("render.enqueue", json!({"write":node.id})); }
                 });
             }
             ui.separator();
@@ -6097,6 +6098,9 @@ impl ComposeCraftApp {
                 }
             }
         }
+        let node_diagnostics = if std::env::var("COMPOSECRAFT_NODE_DIAGNOSTICS").is_ok_and(|value| value.eq_ignore_ascii_case("ON")) {
+            composition_engine::node_diagnostics_for_frame(self.timeline_channel.frame())
+        } else { HashMap::new() };
         for (index, node) in graph.nodes().iter().enumerate() {
             let position = self.position(node.id, index);
             let box_rect = rect_of(node, position);
@@ -6108,6 +6112,10 @@ impl ComposeCraftApp {
             painter.text(box_rect.min + Vec2::new(9.0, 5.0) * zoom, egui::Align2::LEFT_TOP, &node.name, FontId::proportional(14.0 * zoom), Color32::WHITE);
             let summary = if node.disabled { "BYPASS".to_owned() } else if let NodeOp::Merge { operation, .. } = &node.op { Self::merge_operation_label(*operation).to_owned() } else if node.description.is_empty() { Self::node_kind(&node.op).to_owned() } else { node.description.chars().take(30).collect::<String>() };
             painter.text(box_rect.min + Vec2::new(9.0, 34.0) * zoom, egui::Align2::LEFT_TOP, summary, FontId::monospace(11.0 * zoom), Color32::LIGHT_GRAY);
+            if let Some(stats) = node_diagnostics.get(&node.id) {
+                let label = format!("{}×  {:.3} ms  cache {}", stats.executions, stats.inclusive_ns as f64 / 1_000_000.0, stats.cache_hits);
+                painter.text(box_rect.min + Vec2::new(9.0, 53.0) * zoom, egui::Align2::LEFT_TOP, label, FontId::monospace(9.0 * zoom), Color32::from_rgb(189, 228, 181));
+            }
             if matches!(node.op, NodeOp::Viewer) {
                 let index = graph.nodes().iter().filter(|candidate| matches!(candidate.op, NodeOp::Viewer)).position(|candidate| candidate.id == node.id).unwrap_or(0);
                 let number = if index == 9 { "0".to_owned() } else { (index + 1).to_string() };

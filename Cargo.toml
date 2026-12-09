@@ -4,6 +4,7 @@ members = [
     "crates/composecraft-composition",
     "crates/composecraft-automation",
     "apps/composecraft",
+    "apps/craft-compositor-cli",
 ]
 
 [workspace.package]

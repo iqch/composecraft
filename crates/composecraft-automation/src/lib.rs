@@ -397,7 +397,7 @@ impl Controller {
         };
         let writer = match graph.nodes().iter().find(|node| node.name == "PHC_RESULT" && matches!(node.op, NodeOp::Write { .. })) {
             Some(node) => node.id,
-            None => graph.add(NodeOp::Write { filename: "".into(), first_frame: 1, last_frame: 1, frame_increment: 1, format: None, force_resolution: true, roi_rows: 16, delay: 0 , border: composition_core::FitBorderMode::Color, interpolation: composition_core::InterpolationMode::Bilinear }, "PHC_RESULT").map_err(|error| error.to_string())?,
+            None => graph.add(NodeOp::Write { filename: "".into(), first_frame: 1, last_frame: 1, frame_increment: 1, format: None, force_resolution: true, roi_rows: 16, delay: 0 , border: composition_core::FitBorderMode::Color, interpolation: composition_core::InterpolationMode::Bilinear , renderable: false }, "PHC_RESULT").map_err(|error| error.to_string())?,
         };
         if graph.node(writer).is_some_and(|node| node.inputs[0].is_none()) {
             graph.connect(reader, writer, 0).map_err(|error| error.to_string())?;
@@ -1185,7 +1185,8 @@ impl Controller {
             "render.enqueue" => {
                 let write = id_param(params, "write")?;
                 let (filename, first_frame, last_frame, frame_increment) = match self.graph.node(write).map(|n| &n.op) {
-                    Some(NodeOp::Write { filename, first_frame, last_frame, frame_increment, .. }) => (filename.clone(), *first_frame, *last_frame, *frame_increment),
+                    Some(NodeOp::Write { renderable: true, filename, first_frame, last_frame, frame_increment, .. }) => (filename.clone(), *first_frame, *last_frame, *frame_increment),
+                    Some(NodeOp::Write { .. }) => return Err("Write is not renderable".into()),
                     _ => return Err("render.enqueue requires a Write node".into()),
                 };
                 if filename.trim().is_empty() { return Err("Write filename is empty".into()); }
@@ -1634,7 +1635,7 @@ mod tests {
         agent.execute("project.configure", &json!({ "width": 2, "height": 2, "first_frame": 1, "last_frame": 2, "frame_rate": 24.0 })).unwrap();
         let bg = agent.execute("graph.add", &json!({ "name": "Constant", "op": { "kind": "background", "rgba": [0.1, 0.5, 0.8, 1.0] } })).unwrap()["id"].as_u64().unwrap();
         let pattern = folder.join("test.####.png").to_string_lossy().to_string();
-        let write = agent.execute("graph.add", &json!({ "name": "Write", "op": { "kind": "write", "filename": pattern, "first_frame": 1, "last_frame": 2, "frame_increment": 1 } })).unwrap()["id"].as_u64().unwrap();
+        let write = agent.execute("graph.add", &json!({ "name": "Write", "op": { "kind": "write", "filename": pattern, "first_frame": 1, "last_frame": 2, "frame_increment": 1, "renderable": true } })).unwrap()["id"].as_u64().unwrap();
         agent.execute("graph.connect", &json!({ "from": bg, "to": write, "input": 0 })).unwrap();
         agent.execute("render.enqueue", &json!({ "write": write })).unwrap();
         let result = agent.execute("render.execute", &Value::Null).unwrap();
@@ -1928,7 +1929,7 @@ mod writer_concurrency_regression_tests {
     fn writer_preview_is_cancelled_when_graph_pixels_change() {
         let mut controller = Controller::new();
         let background = controller.graph.add(NodeOp::Background { rgba: [0.2, 0.3, 0.4, 1.0], width: 8, height: 8 }, "Source").unwrap();
-        let writer = controller.graph.add(NodeOp::Write { filename: String::new(), first_frame: 1, last_frame: 1, frame_increment: 1, format: Some(RasterFormat::rgba32f(Some([8, 8]))), force_resolution: true, roi_rows: 1, delay: 20, border: composition_core::FitBorderMode::Color, interpolation: composition_core::InterpolationMode::Bilinear }, "Write").unwrap();
+        let writer = controller.graph.add(NodeOp::Write { filename: String::new(), first_frame: 1, last_frame: 1, frame_increment: 1, format: Some(RasterFormat::rgba32f(Some([8, 8]))), force_resolution: true, roi_rows: 1, delay: 20, border: composition_core::FitBorderMode::Color, interpolation: composition_core::InterpolationMode::Bilinear , renderable: true }, "Write").unwrap();
         let viewer = controller.graph.add(NodeOp::Viewer, "Viewer").unwrap();
         controller.graph.connect(background, writer, 0).unwrap();
         controller.graph.connect(writer, viewer, 0).unwrap();
@@ -1974,7 +1975,7 @@ mod preview_write_pipeline_tests {
         image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])).save(&input).unwrap();
         let mut controller = Controller::new();
         let reader = controller.graph.add(NodeOp::Read { filename: input.to_string_lossy().into_owned(), first_frame: 1, last_frame: 1, before: BoundaryMode::Hold, after: BoundaryMode::Hold }, "Read").unwrap();
-        let writer = controller.graph.add(NodeOp::Write { filename: output.to_string_lossy().into_owned(), first_frame: 1, last_frame: 1, frame_increment: 1, format: Some(RasterFormat::rgba32f(Some([4, 4]))), force_resolution: true, roi_rows: 1, delay: 0 , border: composition_core::FitBorderMode::Color, interpolation: composition_core::InterpolationMode::Bilinear }, "Write").unwrap();
+        let writer = controller.graph.add(NodeOp::Write { filename: output.to_string_lossy().into_owned(), first_frame: 1, last_frame: 1, frame_increment: 1, format: Some(RasterFormat::rgba32f(Some([4, 4]))), force_resolution: true, roi_rows: 1, delay: 0 , border: composition_core::FitBorderMode::Color, interpolation: composition_core::InterpolationMode::Bilinear , renderable: true }, "Write").unwrap();
         let viewer = controller.graph.add(NodeOp::Viewer, "Viewer").unwrap();
         controller.graph.connect(reader, writer, 0).unwrap();
         controller.graph.connect(writer, viewer, 0).unwrap();

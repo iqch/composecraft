@@ -6,7 +6,7 @@ pub const CORE_COMMIT: &str = env!("COMPOSECRAFT_CORE_COMMIT");
 
 pub(crate) fn title_revision_suffix() -> String {
     if std::env::var("COMPOSECRAFT_REVISION").is_ok_and(|value| value.trim().eq_ignore_ascii_case("ON")) {
-        format!(" [{REVISION}]")
+        format!(" [{REVISION} / {}]", composecraft_runtime::SOURCE_REVISION)
     } else { String::new() }
 }
 const LIMIT: usize = 2400;

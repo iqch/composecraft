@@ -395,6 +395,7 @@ struct ComposeCraftApp {
     viewer_job: Option<ViewerJob>,
     writer_refresh_pending: bool,
     node_diagnostics_display: HashMap<i32, HashMap<NodeId, NodeExecutionStats>>,
+    node_diagnostics_visible_frame: Option<i32>,
     viewer_aborted: Option<(i32, String)>,
     thumbnail_server: RenderServer<egui::ColorImage>,
     thumbnail_job: Option<(NodeId, i32, String, String)>,
@@ -584,6 +585,7 @@ impl ComposeCraftApp {
             viewer_job: None,
             writer_refresh_pending: false,
             node_diagnostics_display: HashMap::new(),
+            node_diagnostics_visible_frame: None,
             viewer_aborted: None,
             thumbnail_server: RenderServer::new("composecraft-thumbnail"),
             thumbnail_job: None,
@@ -998,6 +1000,7 @@ impl ComposeCraftApp {
 
     fn after_document_change(&mut self) {
         self.node_diagnostics_display.clear();
+        self.node_diagnostics_visible_frame = None;
         self.viewer_aborted = None;
         self.timeline_channel.set_frame(self.timeline_channel.frame());
         self.diagnostic_taps.clear(); self.selected_diagnostic = None;
@@ -1963,9 +1966,19 @@ impl ComposeCraftApp {
         cache.insert(frame, completed);
     }
 
+    fn record_visible_node_diagnostics(cache: &mut HashMap<i32, HashMap<NodeId, NodeExecutionStats>>, visible_frame: &mut Option<i32>, frame: i32, completed: HashMap<NodeId, NodeExecutionStats>) {
+        if completed.is_empty() { return; }
+        Self::store_completed_node_diagnostics(cache, frame, completed);
+        *visible_frame = Some(frame);
+    }
+
+    fn displayed_node_diagnostics<'a>(cache: &'a HashMap<i32, HashMap<NodeId, NodeExecutionStats>>, visible_frame: Option<i32>) -> Option<&'a HashMap<NodeId, NodeExecutionStats>> {
+        visible_frame.and_then(|frame| cache.get(&frame))
+    }
+
     fn remember_node_diagnostics(&mut self, frame: i32) {
         if !std::env::var("COMPOSECRAFT_NODE_DIAGNOSTICS").is_ok_and(|value| value.eq_ignore_ascii_case("ON")) { return; }
-        Self::store_completed_node_diagnostics(&mut self.node_diagnostics_display, frame, composition_engine::node_diagnostics_for_frame(frame));
+        Self::record_visible_node_diagnostics(&mut self.node_diagnostics_display, &mut self.node_diagnostics_visible_frame, frame, composition_engine::node_diagnostics_for_frame(frame));
     }
 
     fn viewer_needs_snapshot(playing: bool, pending_tweaks: bool, fractional: bool, spatial: bool, temporary: bool, writer_connected: bool) -> bool {
@@ -6153,10 +6166,7 @@ impl ComposeCraftApp {
                 }
             }
         }
-        // Only completed Viewer jobs update this persistent overlay. A new
-        // request clears engine counters asynchronously but never the last
-        // displayed result, eliminating flashing labels during progressive ROI.
-        let node_diagnostics = self.node_diagnostics_display.get(&self.timeline_channel.frame()).cloned();
+        let node_diagnostics = Self::displayed_node_diagnostics(&self.node_diagnostics_display, self.node_diagnostics_visible_frame).cloned();
         for (index, node) in graph.nodes().iter().enumerate() {
             let position = self.position(node.id, index);
             let box_rect = rect_of(node, position);
@@ -8065,10 +8075,30 @@ mod viewer_stability_regressions_r139 {
     #[test]
     fn empty_intermediate_diagnostics_cannot_erase_last_completed_overlay() {
         let mut cached = HashMap::new();
+        let mut visible_frame = None;
         let completed = HashMap::from([(7_u64, NodeExecutionStats { executions: 3, cache_hits: 2, inclusive_ns: 1234 })]);
-        ComposeCraftApp::store_completed_node_diagnostics(&mut cached, 18, completed);
-        ComposeCraftApp::store_completed_node_diagnostics(&mut cached, 18, HashMap::new());
-        assert_eq!(cached.get(&18).unwrap().get(&7).unwrap().executions, 3);
-        assert_eq!(cached.get(&18).unwrap().get(&7).unwrap().cache_hits, 2);
+        ComposeCraftApp::record_visible_node_diagnostics(&mut cached, &mut visible_frame, 18, completed);
+        ComposeCraftApp::record_visible_node_diagnostics(&mut cached, &mut visible_frame, 18, HashMap::new());
+        assert_eq!(visible_frame, Some(18));
+        assert_eq!(ComposeCraftApp::displayed_node_diagnostics(&cached, visible_frame).unwrap().get(&7).unwrap().executions, 3);
+        assert_eq!(ComposeCraftApp::displayed_node_diagnostics(&cached, visible_frame).unwrap().get(&7).unwrap().cache_hits, 2);
+    }
+
+    #[test]
+    fn changing_timeline_frame_does_not_hide_last_completed_diagnostics() {
+        let mut cached = HashMap::new();
+        let mut visible_frame = None;
+        let initial = HashMap::from([(7_u64, NodeExecutionStats { executions: 23, cache_hits: 0, inclusive_ns: 600 })]);
+        ComposeCraftApp::record_visible_node_diagnostics(&mut cached, &mut visible_frame, 18, initial);
+        let playhead_frame = 19;
+        assert!(cached.get(&playhead_frame).is_none());
+        assert_eq!(ComposeCraftApp::displayed_node_diagnostics(&cached, visible_frame).unwrap().get(&7).unwrap().executions, 23);
+        ComposeCraftApp::record_visible_node_diagnostics(&mut cached, &mut visible_frame, playhead_frame, HashMap::new());
+        assert_eq!(visible_frame, Some(18));
+        assert_eq!(ComposeCraftApp::displayed_node_diagnostics(&cached, visible_frame).unwrap().get(&7).unwrap().executions, 23);
+        let next = HashMap::from([(7_u64, NodeExecutionStats { executions: 1, cache_hits: 23, inclusive_ns: 12 })]);
+        ComposeCraftApp::record_visible_node_diagnostics(&mut cached, &mut visible_frame, playhead_frame, next);
+        assert_eq!(visible_frame, Some(playhead_frame));
+        assert_eq!(ComposeCraftApp::displayed_node_diagnostics(&cached, visible_frame).unwrap().get(&7).unwrap().executions, 1);
     }
 }

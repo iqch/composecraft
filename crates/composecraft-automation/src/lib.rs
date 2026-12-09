@@ -507,6 +507,15 @@ impl Controller {
         })).unwrap_or(false)
     }
 
+    pub fn viewer_writer_preview_completed(&self, output: NodeId, frame: i32) -> bool {
+        let Some(writer) = io_pipeline::connected_writer(&self.graph, output) else { return false; };
+        self.write_preview.lock().is_ok_and(|active| active.as_ref().is_some_and(|preview| {
+            preview.writer == writer && preview.frame == frame && preview.dependency_key == self.output_dependency_key(writer)
+                && preview.task.as_ref().is_some_and(|task| !task.running.load(Ordering::Acquire)
+                    && task.error.lock().is_ok_and(|error| error.is_none()))
+        }))
+    }
+
     pub fn output_preview_revision(&self, output: NodeId) -> u64 {
         self.render_revision();
         let writer = io_pipeline::connected_writer(&self.graph, output);
@@ -580,6 +589,9 @@ impl Controller {
                     thread::spawn(move || {
                         let _serial = writer_render_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                         if !cancelled.load(Ordering::Acquire) {
+                            if std::env::var("COMPOSECRAFT_NODE_DIAGNOSTICS").is_ok_and(|value| value.eq_ignore_ascii_case("ON")) {
+                                composition_engine::clear_node_diagnostics_for_frame(frame);
+                            }
                             if let Err(message) = worker.preview_write_frame_at(writer, frame, cancelled.as_ref()) {
                                 if !cancelled.load(Ordering::Acquire) {
                                     if let Ok(mut current_error) = error.lock() { *current_error = Some(message); }
@@ -1998,6 +2010,13 @@ mod preview_write_pipeline_tests {
         assert!(completed, "Writer did not deliver preview stripes to Viewer");
         assert!(controller.viewer_has_writer_preview_data(viewer, 1));
         assert!(!controller.viewer_has_writer_preview_data(viewer, 2));
+        for _ in 0..200 {
+            if controller.viewer_writer_preview_completed(viewer, 1) { break; }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(controller.viewer_writer_preview_completed(viewer, 1));
+        assert!(!controller.viewer_writer_preview_completed(reader, 1));
+        assert!(!controller.viewer_writer_preview_completed(viewer, 2));
         assert!(!output.exists(), "Preview must not create Writer output on disk");
         std::fs::remove_file(input).unwrap();
     }

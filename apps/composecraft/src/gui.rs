@@ -1967,7 +1967,7 @@ impl ComposeCraftApp {
     }
 
     fn record_visible_node_diagnostics(cache: &mut HashMap<i32, HashMap<NodeId, NodeExecutionStats>>, visible_frame: &mut Option<i32>, frame: i32, completed: HashMap<NodeId, NodeExecutionStats>) {
-        if completed.is_empty() { return; }
+        if !completed.values().any(|stats| stats.executions > 0) { return; }
         Self::store_completed_node_diagnostics(cache, frame, completed);
         *visible_frame = Some(frame);
     }
@@ -2004,7 +2004,11 @@ impl ComposeCraftApp {
                     if job.trace { self.diagnostics.push(format!("VIEWER OK output={} frame={} size={}x{}", job.output, job.frame, rendered.dimensions[0], rendered.dimensions[1])); }
                     if self.status.starts_with("Viewer:") || self.status.starts_with("Remote Viewer:") { self.status.clear(); }
                     self.preview = Some(ctx.load_texture(if job.remote { "anicraft-viewer-preview" } else { "compositor-preview" }, image, egui::TextureOptions::LINEAR));
-                    self.remember_node_diagnostics(job.frame);
+                    let writer_finished = if job.live_writer {
+                        let controller = self.controller.lock().expect("controller lock");
+                        controller.viewer_writer_preview_completed(job.output, job.frame)
+                    } else { true };
+                    if writer_finished { self.remember_node_diagnostics(job.frame); }
                 } else { self.status = "Viewer: no raster pixels available".into(); }
             }
             Err(error) => {
@@ -2259,7 +2263,6 @@ impl ComposeCraftApp {
         let frame = evaluation.frame;
         self.viewer_job = Some(ViewerJob { output, frame, key: attempt_key, trace: trace_ofx, remote: false, live_writer: true });
         self.viewer_server.submit(ctx, move |_| {
-            if std::env::var("COMPOSECRAFT_NODE_DIAGNOSTICS").is_ok_and(|value| value.eq_ignore_ascii_case("ON")) { composition_engine::clear_node_diagnostics_for_frame(frame); }
             let (image, area) = display_prepared_viewer(executor.as_ref(), &render_graph, output, frame, prepared.as_ref())?;
             Ok(Self::viewer_image(image, area, channels))
         });
@@ -8082,6 +8085,41 @@ mod viewer_stability_regressions_r139 {
         assert_eq!(visible_frame, Some(18));
         assert_eq!(ComposeCraftApp::displayed_node_diagnostics(&cached, visible_frame).unwrap().get(&7).unwrap().executions, 3);
         assert_eq!(ComposeCraftApp::displayed_node_diagnostics(&cached, visible_frame).unwrap().get(&7).unwrap().cache_hits, 2);
+    }
+
+    #[test]
+    fn cached_writer_read_cannot_replace_completed_node_statistics() {
+        let mut cache = HashMap::new();
+        let mut visible_frame = None;
+        let completed = HashMap::from([
+            (9_u64, NodeExecutionStats { executions: 24, cache_hits: 0, inclusive_ns: 19_000 }),
+            (14_u64, NodeExecutionStats { executions: 24, cache_hits: 0, inclusive_ns: 15_000 }),
+        ]);
+        ComposeCraftApp::record_visible_node_diagnostics(&mut cache, &mut visible_frame, 18, completed);
+        let cached_writer = HashMap::from([(20_u64, NodeExecutionStats { executions: 0, cache_hits: 1, inclusive_ns: 0 })]);
+        ComposeCraftApp::record_visible_node_diagnostics(&mut cache, &mut visible_frame, 18, cached_writer);
+        assert_eq!(visible_frame, Some(18));
+        let displayed = ComposeCraftApp::displayed_node_diagnostics(&cache, visible_frame).unwrap();
+        assert_eq!(displayed.len(), 2);
+        assert_eq!(displayed.get(&9).unwrap().executions, 24);
+        assert!(!displayed.contains_key(&20));
+    }
+
+    #[test]
+    fn cached_writer_of_next_frame_keeps_last_finished_frame_visible() {
+        let mut cache = HashMap::new();
+        let mut visible_frame = None;
+        ComposeCraftApp::record_visible_node_diagnostics(&mut cache, &mut visible_frame, 18, HashMap::from([
+            (9_u64, NodeExecutionStats { executions: 1, cache_hits: 3, inclusive_ns: 3_000 }),
+        ]));
+        ComposeCraftApp::record_visible_node_diagnostics(&mut cache, &mut visible_frame, 19, HashMap::from([
+            (20_u64, NodeExecutionStats { executions: 0, cache_hits: 1, inclusive_ns: 0 }),
+        ]));
+        assert_eq!(visible_frame, Some(18));
+        ComposeCraftApp::record_visible_node_diagnostics(&mut cache, &mut visible_frame, 19, HashMap::from([
+            (9_u64, NodeExecutionStats { executions: 5, cache_hits: 0, inclusive_ns: 12_000 }),
+        ]));
+        assert_eq!(visible_frame, Some(19));
     }
 
     #[test]

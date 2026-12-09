@@ -58,6 +58,7 @@ const CREATE_NODE_TYPES: &[(&str, &str, &str)] = &[
     ("SDF Meta", "sdf_meta", "Draw"),
     ("Grade", "grade", "Clr"), ("ColorCorrect", "color_correct", "Clr"), ("Exposure", "exposure", "Clr"),
     ("Invert", "invert", "Clr"),
+    ("Point", "point", "Oth"), ("DataFilter", "data_filter", "Oth"), ("DataMerge", "data_merge", "Oth"),
     ("Particle Emit", "particle_emit", "Oth"), ("Particle Simulate", "particle_simulate", "Oth"), ("Particle Render", "particle_render", "Oth"),
     ("Diagnostics", "diagnostics", "Oth"), ("Push", "push", "Oth"), ("Pull", "pull", "Oth"), ("ExternalSource", "external_source", "Oth"), ("CurveSelect", "curve_select", "Oth"), ("AnimCurve", "anim_curve", "Oth"), ("Container", "container", "Oth"), ("Viewer", "viewer", "Oth"), ("Output", "output", "Oth"),
 ];
@@ -3546,6 +3547,66 @@ impl ComposeCraftApp {
                 if ui.button("Show in Viewer").clicked() { self.viewer_node = Some(node.id); self.dirty = true; }
             }
             NodeOp::ImageInput => { ui.label("External input supplied by an application host."); }
+            NodeOp::DataFilter { excluded } => {
+                ui.label("DataFilter — inspect and selectively pass named channels");
+                let key = egui::Id::new(("data-filter-preview", node.id, self.timeline_channel.frame()));
+                let mut cached = ui.ctx().data(|data| data.get_temp::<Result<Vec<(String, String)>, String>>(key));
+                let refresh = ui.small_button("Refresh input channels").clicked();
+                if (refresh || cached.is_none()) && node.inputs[0].is_some() {
+                    let source = node.inputs[0].expect("connected data filter");
+                    let settings = self.controller.lock().expect("controller lock").settings().clone();
+                    let external = transient_diagnostics::file_source(std::sync::Arc::new(graph.clone()));
+                    let result = transient_diagnostics::inspect_channels(graph.clone(), settings, (source, node.input_outputs.first().copied().unwrap_or(0)), self.timeline_channel.frame(), external);
+                    ui.ctx().data_mut(|data| data.insert_temp(key, result.clone()));
+                    cached = Some(result);
+                }
+                match cached {
+                    Some(Ok(channels)) => {
+                        for (name, kind) in channels {
+                            let mut enabled = !excluded.contains(&name);
+                            if ui.checkbox(&mut enabled, format!("{name}  [{kind}]")).changed() {
+                                if enabled { excluded.retain(|entry| entry != &name); }
+                                else if !excluded.contains(&name) { excluded.push(name); }
+                                changed = true;
+                            }
+                        }
+                    }
+                    Some(Err(error)) => { ui.weak(format!("Input inspection unavailable: {error}")); }
+                    None => { ui.weak("Connect an input to list named channels and their types."); }
+                }
+                ui.weak("Filtering is by channel name; all other data passes through unchanged.");
+            }
+            NodeOp::DataMerge { inputs } => {
+                ui.label("DataMerge — merge channel packets; later inputs take precedence");
+                ui.horizontal(|ui| {
+                    ui.label("Input count");
+                    if Self::number_field(ui, (node.id, "data-merge-count"), inputs) { *inputs = (*inputs).clamp(2, 32); changed = true; }
+                });
+                ui.weak("Input order: 1 → N. For same channel name/type, the highest input wins.");
+            }
+            NodeOp::Point { points } => {
+                ui.label("Point — add or update named points with RGBA");
+                let mut remove = None;
+                for (index, point) in points.iter_mut().enumerate() {
+                    egui::CollapsingHeader::new(format!("{} ({})", point.name, index + 1)).id_salt((node.id, "point", index)).default_open(true).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Name"); changed |= ui.text_edit_singleline(&mut point.name).changed();
+                            if ui.small_button("×").clicked() { remove = Some(index); }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("X"); changed |= Self::number_field(ui, (node.id, "point-x", index), &mut point.position[0]);
+                            ui.label("Y"); changed |= Self::number_field(ui, (node.id, "point-y", index), &mut point.position[1]);
+                        });
+                        ui.horizontal(|ui| { ui.label("RGBA"); changed |= ui.color_edit_button_rgba_unmultiplied(&mut point.rgba).changed(); });
+                    });
+                }
+                if let Some(index) = remove { points.remove(index); changed = true; }
+                if ui.button("+ Point").clicked() {
+                    let name = (1..).map(|index| format!("point{index}")).find(|name| !points.iter().any(|point| &point.name == name)).unwrap_or_else(|| "point_new".into());
+                    points.push(composition_core::NamedPoint { name, position: [0.0, 0.0], rgba: [1.0; 4] });
+                    changed = true;
+                }
+            }
             NodeOp::ParticleEmit { source, source_name, system_name, rate, seed, speed, direction, spread, lifetime, size, acceleration, color, transform, region, density } => {
                 ui.label("Particle Emit — append particles or create a new system");
                 ui.horizontal(|ui| { ui.label("New system name"); changed |= ui.text_edit_singleline(system_name).changed(); });
@@ -3623,7 +3684,7 @@ impl ComposeCraftApp {
                 });
                 changed |= Self::scalar_parameter_row(ui, node.id, "Size scale", size_scale, 0.0, 1000.0, false);
                 changed |= Self::scalar_parameter_row(ui, node.id, "Velocity stroke scale", velocity_scale, 0.0, 1000.0, false);
-                ui.weak("Source: particles from the first input. With Apply to input enabled, compositing uses the optional second raster or the first input raster. Otherwise particles render on transparent background at Fallback size. Particle attributes remain editable downstream.");
+                ui.weak("Source: particles from the first input. With Apply to input enabled, compositing uses the optional second raster or the first input raster. If neither input contains a raster, the output is transparent at Fallback size (also when Apply to input is enabled). Particle attributes remain editable downstream.");
             }
             NodeOp::Push { max_frames, fallback_frame } => {
                 ui.label("Push — frame-indexed packet cache (RAM only)");
@@ -5077,6 +5138,9 @@ impl ComposeCraftApp {
             NodeOp::ImageInput => "Image Input",
             NodeOp::ExternalSource { .. } => "ExternalSource",
             NodeOp::CurveSelect { .. } => "CurveSelect",
+            NodeOp::DataFilter { .. } => "DataFilter",
+            NodeOp::DataMerge { .. } => "DataMerge",
+            NodeOp::Point { .. } => "Point",
             NodeOp::ParticleEmit { .. } => "Particle Emit",
             NodeOp::ParticleSimulate { .. } => "Particle Simulate",
             NodeOp::ParticleRender { .. } => "Particle Render",
@@ -5317,6 +5381,9 @@ impl ComposeCraftApp {
             "read" => json!({"kind":"read","filename":"","first_frame":settings.first_frame,"last_frame":settings.last_frame,"before":"hold","after":"hold"}),
             "external_source" => json!({"kind":"external_source"}),
             "curve_select" => serde_json::to_value(NodeOp::curve_select_default()).expect("CurveSelect defaults"),
+            "data_filter" => serde_json::to_value(NodeOp::data_filter_default()).expect("DataFilter defaults"),
+            "data_merge" => serde_json::to_value(NodeOp::data_merge_default()).expect("DataMerge defaults"),
+            "point" => serde_json::to_value(NodeOp::point_default()).expect("Point defaults"),
             "particle_emit" => serde_json::to_value(NodeOp::particle_emit_default()).expect("Particle emitter defaults"),
             "particle_simulate" => serde_json::to_value(NodeOp::particle_simulate_default()).expect("Particle simulation defaults"),
             "particle_render" => serde_json::to_value(NodeOp::particle_render_default()).expect("Particle render defaults"),
@@ -5363,7 +5430,7 @@ impl ComposeCraftApp {
             }
             _ => return None,
         };
-        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "curve_select" => "CurveSelect", "push" => "Push", "pull" => "Pull", "particle_emit" => "Particle Emit", "particle_simulate" => "Particle Simulate", "particle_render" => "Particle Render", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "pattern" => "Pattern", "vector_field" => "Vector Field", "displace" => "Displace", "fit" => "Fit", "merge" => "Merge", "channel_math" => "ChannelMath", "raster_mix" => "RasterMix", "channel_shuffle" => "ChannelShuffle", "alpha_mult" => "AlphaMult", "flip" => "Flip", "four_points" => "4Points", "symmetry" => "Symmetry", "line" => "Line", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Gradient", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
+        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "curve_select" => "CurveSelect", "push" => "Push", "pull" => "Pull", "data_filter" => "DataFilter", "data_merge" => "DataMerge", "point" => "Point", "particle_emit" => "Particle Emit", "particle_simulate" => "Particle Simulate", "particle_render" => "Particle Render", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "pattern" => "Pattern", "vector_field" => "Vector Field", "displace" => "Displace", "fit" => "Fit", "merge" => "Merge", "channel_math" => "ChannelMath", "raster_mix" => "RasterMix", "channel_shuffle" => "ChannelShuffle", "alpha_mult" => "AlphaMult", "flip" => "Flip", "four_points" => "4Points", "symmetry" => "Symmetry", "line" => "Line", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Gradient", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
         Some((label, op))
     }
 

@@ -1,3 +1,7 @@
+## CC-R133 — Packet data nodes (candidate)
+
+Point, DataFilter and DataMerge are available in the built-in Node Graph catalog. DataFilter inspects named channels and types, Point edits multiple coordinates/colors, and DataMerge has a configurable input count. Requires the R56 Craft Compositor library published on the dependency branch. Rust/Cargo and Windows GUI verification pending.
+
 ## CC-R132 — Diagnostics preview and Particle Render source options
 
 See [R132 progress](docs/progress/2026-12-08-cc-r132-diagnostics-viewer-particle-source.md). Requires CORE-R52 in the published Git dependency.

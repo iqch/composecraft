@@ -39,6 +39,28 @@ impl DiagnosticTap {
     }
 }
 
+pub(crate) fn inspect_channels(graph: Graph, settings: ProjectSettings, input: (NodeId, usize), frame: i32, external: Arc<dyn ExternalSource>) -> Result<Vec<(String, String)>, String> {
+    let mut render = RenderSettings::for_output(input.0, settings.width.max(1), settings.height.max(1));
+    render.frame = frame;
+    render.first_frame = settings.first_frame.min(frame);
+    render.last_frame = settings.last_frame.max(frame);
+    render.frame_rate = settings.frame_rate;
+    let prepared = Arc::new(PreparedGraph::new(graph, render)?);
+    let executor = PacketExecutor::new(prepared, external)?;
+    let packet = executor.request_data_frame(input.0, input.1, frame)?;
+    Ok(packet.channels().iter().map(|(name, channel)| {
+        let ty = match channel {
+            Channel::Raster(_) => "Raster", Channel::RasterInfo(_) => "RasterInfo",
+            Channel::Curve(_) => "Curve", Channel::Curves(_) => "Curves", Channel::NativeCurves(_) => "NativeCurves",
+            Channel::Spline(_) => "Spline", Channel::Ramp(_) => "Ramp", Channel::Static(_) => "Static",
+            Channel::Int2(_) => "Int2", Channel::Point(_) => "Point", Channel::PointRgba { .. } => "Point/RGBA",
+            Channel::Matrix(_) => "Matrix", Channel::Particles(_) => "Particles", Channel::Animated(_) => "Animated",
+            Channel::Binary(_) => "Binary", Channel::Dirty(_) => "Dirty",
+        };
+        (name.clone(), ty.to_owned())
+    }).collect())
+}
+
 pub(crate) fn describe_packet(packet: &Packet) -> Vec<String> {
     // Summaries must precede verbose metadata and never truncate the counts or names.
     let mut lines = Vec::new();
@@ -78,6 +100,7 @@ pub(crate) fn describe_packet(packet: &Packet) -> Vec<String> {
             Channel::Ramp(ramp) => format!("ramp '{}' mode={:?} stops={}", name, ramp.mode, ramp.gradient.vertices.len()),
             Channel::Static(value) => format!("static '{}' {}", name, describe_value(value)),
             Channel::Point(point) => format!("point '{}' x={} y={}", name, point[0], point[1]),
+            Channel::PointRgba { position, rgba } => format!("point '{}' x={} y={} rgba={:?}", name, position[0], position[1], rgba),
             Channel::Matrix(matrix) => format!("matrix '{}' {:?}", name, matrix),
             Channel::Int2(point) => format!("point/int2 '{}' x={} y={}", name, point[0], point[1]),
             Channel::Animated(animation) => format!("animation '{}' keys={} first={:?} last={:?}", name, animation.samples.len(), animation.samples.first().map(|v| v.0), animation.samples.last().map(|v| v.0)),

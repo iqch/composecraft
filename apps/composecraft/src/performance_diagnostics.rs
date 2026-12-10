@@ -30,6 +30,18 @@ impl From<NodeExecutionStats> for FrameSample {
     }
 }
 
+/// Sample a line where the pointer intersects it rather than selecting the
+/// closest stored frame. This also works if the graph is later downsampled.
+fn interpolate_segment(from_frame: i32, from: FrameSample, to_frame: i32, to: FrameSample, t: f32) -> (f32, f64) {
+    let t = t.clamp(0.0, 1.0);
+    (from_frame as f32 + (to_frame - from_frame) as f32 * t, from.milliseconds + (to.milliseconds - from.milliseconds) * f64::from(t))
+}
+
+fn constrained_legend_width(requested: f32, available: f32) -> f32 {
+    let upper = (available - 6.0 - 140.0).max(0.0);
+    requested.clamp(125.0_f32.min(upper), upper)
+}
+
 enum WorkerEvent {
     Frame { run_id: u64, frame: i32, stats: HashMap<NodeId, FrameSample> },
     Finished { run_id: u64 },
@@ -49,12 +61,13 @@ pub struct PerformanceDiagnostics {
     last_error: Option<String>,
     target_frames: usize,
     range: Option<(i32, i32)>,
+    legend_width: f32,
 }
 
 impl PerformanceDiagnostics {
     pub fn new() -> Self {
         let (sender, receiver) = mpsc::channel();
-        Self { run_id: 0, cancel_signal: None, sender, receiver, samples: BTreeMap::new(), selected: HashSet::new(), selection_initialized: false, active: false, finished: false, last_error: None, target_frames: 0, range: None }
+        Self { run_id: 0, cancel_signal: None, sender, receiver, samples: BTreeMap::new(), selected: HashSet::new(), selection_initialized: false, active: false, finished: false, last_error: None, target_frames: 0, range: None, legend_width: 205.0 }
     }
 
     pub fn is_running(&self) -> bool { self.active }
@@ -156,16 +169,22 @@ impl PerformanceDiagnostics {
             } else { ui.weak("Not calculated"); }
         });
         if let Some(error) = &self.last_error { ui.colored_label(Color32::LIGHT_RED, error); }
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(205.0_f32.min((ui.available_width() * 0.30).max(125.0)));
-                ui.label("Nodes");
-                ui.horizontal(|ui| {
-                    if ui.small_button("All").clicked() { self.selected.extend(current.iter().copied()); }
-                    if ui.small_button("None").clicked() { self.selected.clear(); }
-                });
-                egui::ScrollArea::vertical().id_salt("profiling-node-selector").max_height(ui.available_height().max(90.0)).show(ui, |ui| {
+        let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let legend_width = constrained_legend_width(self.legend_width, area.width());
+        let legend_rect = Rect::from_min_size(area.min, Vec2::new(legend_width, area.height()));
+        let divider_rect = Rect::from_min_size(Pos2::new(legend_rect.right(), area.top()), Vec2::new(6.0_f32.min((area.width() - legend_width).max(0.0)), area.height()));
+        let plot_rect = Rect::from_min_max(Pos2::new(divider_rect.right(), area.top()), area.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(legend_rect), |ui| {
+            ui.set_clip_rect(legend_rect);
+            ui.label("Nodes");
+            ui.horizontal(|ui| {
+                if ui.small_button("All").clicked() { self.selected.extend(current.iter().copied()); }
+                if ui.small_button("None").clicked() { self.selected.clear(); }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("profiling-node-selector")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
                     for node in nodes {
                         ui.horizontal(|ui| {
                             ui.colored_label(node.color, "●");
@@ -176,8 +195,16 @@ impl PerformanceDiagnostics {
                         });
                     }
                 });
-            });
-            ui.separator();
+        });
+        let divider_response = ui.interact(divider_rect, ui.make_persistent_id("profiling-node-legend-divider"), Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        let divider_color = if divider_response.hovered() || divider_response.dragged() { Color32::from_gray(155) } else { Color32::from_gray(77) };
+        ui.painter().line_segment([Pos2::new(divider_rect.center().x, divider_rect.top()), Pos2::new(divider_rect.center().x, divider_rect.bottom())], Stroke::new(1.0, divider_color));
+        if divider_response.dragged() {
+            self.legend_width = constrained_legend_width(legend_width + divider_response.drag_delta().x, area.width());
+        }
+        ui.scope_builder(egui::UiBuilder::new().max_rect(plot_rect), |ui| {
+            ui.set_clip_rect(plot_rect);
             self.plot(ui, nodes, first, last);
         });
         action
@@ -186,7 +213,9 @@ impl PerformanceDiagnostics {
     fn plot(&self, ui: &mut egui::Ui, nodes: &[NodeLegend], first: i32, last: i32) {
         ui.vertical(|ui| {
             ui.label("Node execution time by frame · ms (all Viewer branches, summed over ROI bands)");
-            let desired = Vec2::new(ui.available_width().max(180.0), ui.available_height().max(170.0));
+            // Fit the graph into the remaining dock area; never impose a minimum
+            // size that forces the dock to grow beyond the user-selected split.
+            let desired = ui.available_size();
             let (outer, response) = ui.allocate_exact_size(desired, Sense::hover());
             let plot = Rect::from_min_max(outer.min + Vec2::new(55.0, 16.0), outer.max - Vec2::new(20.0, 30.0));
             if plot.width() < 10.0 || plot.height() < 10.0 { return; }
@@ -210,7 +239,7 @@ impl PerformanceDiagnostics {
             }
             painter.text(Pos2::new(plot.center().x, outer.bottom() - 2.0), Align2::CENTER_BOTTOM, "Frame", FontId::proportional(10.0), Color32::LIGHT_GRAY);
             let pointer = if response.hovered() { ui.ctx().pointer_hover_pos() } else { None };
-            let mut hover: Option<(f32, String)> = None;
+            let mut hover: Option<(f32, String, f32, f64, Pos2)> = None;
             for node in nodes.iter().filter(|node| self.selected.contains(&node.id)) {
                 let mut previous: Option<(i32, Pos2, FrameSample)> = None;
                 let mut ordered: Vec<_> = self.samples.iter().filter_map(|(&frame, values)| values.get(&node.id).map(|sample| (frame, *sample))).collect();
@@ -225,9 +254,9 @@ impl PerformanceDiagnostics {
                                 let t = if direction.length_sq() > 0.001 { ((pointer - previous_point).dot(direction) / direction.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
                                 let projected = previous_point + direction * t;
                                 let distance = pointer.distance(projected);
-                                if distance <= 7.0 && hover.as_ref().is_none_or(|(other, _)| distance < *other) {
-                                    let (nearest_frame, nearest) = if t < 0.5 { (previous_frame, previous_sample) } else { (frame, sample) };
-                                    hover = Some((distance, format!("{} · frame {} · {:.3} ms · {} executions · {} cache hits", node.name, nearest_frame, nearest.milliseconds, nearest.executions, nearest.cache_hits)));
+                                if distance <= 7.0 && hover.as_ref().is_none_or(|(other, ..)| distance < *other) {
+                                    let (hover_frame, hover_ms) = interpolate_segment(previous_frame, previous_sample, frame, sample, t);
+                                    hover = Some((distance, node.name.clone(), hover_frame, hover_ms, projected));
                                 }
                             }
                         }
@@ -235,15 +264,25 @@ impl PerformanceDiagnostics {
                     painter.circle_filled(point, 2.2, node.color);
                     if let Some(pointer) = pointer {
                         let dist = pointer.distance(point);
-                        if dist < 9.0 && hover.as_ref().is_none_or(|(other, _)| dist < *other) {
-                            hover = Some((dist, format!("{} · frame {} · {:.3} ms · {} executions · {} cache hits", node.name, frame, sample.milliseconds, sample.executions, sample.cache_hits)));
+                        if dist < 9.0 && hover.as_ref().is_none_or(|(other, ..)| dist < *other) {
+                            hover = Some((dist, node.name.clone(), frame as f32, sample.milliseconds, point));
                         }
                     }
                     previous = Some((frame, point, sample));
                 }
             }
             if self.samples.is_empty() { painter.text(plot.center(), Align2::CENTER_CENTER, "Click Calculate diagnostics to render the timeline", FontId::proportional(13.0), Color32::LIGHT_GRAY); }
-            if let Some((_, text)) = hover { response.on_hover_text(text); }
+            if let Some((_, name, frame, milliseconds, point)) = hover {
+                painter.circle_filled(point, 4.0, Color32::WHITE);
+                // Attach to the current pointer rather than to the whole plot
+                // rectangle. Hovering between samples reports the interpolated
+                // value at the actual cursor position on the curve.
+                response.on_hover_ui_at_pointer(|ui| {
+                    ui.strong(name);
+                    ui.label(format!("Frame: {frame:.2}"));
+                    ui.label(format!("Execution: {milliseconds:.3} ms"));
+                });
+            }
         });
     }
 }
@@ -257,6 +296,23 @@ mod tests {
         let value = FrameSample::from(NodeExecutionStats { executions: 8, cache_hits: 3, inclusive_ns: 5_250_000 });
         assert_eq!(value.milliseconds, 5.25);
         assert_eq!(value.executions, 8);
+    }
+
+    #[test]
+    fn hover_samples_the_line_at_pointer_not_nearest_frame() {
+        let before = FrameSample { milliseconds: 2.0, ..Default::default() };
+        let after = FrameSample { milliseconds: 10.0, ..Default::default() };
+        let (frame, ms) = interpolate_segment(8, before, 9, after, 0.25);
+        assert_eq!(frame, 8.25);
+        assert_eq!(ms, 4.0);
+    }
+
+    #[test]
+    fn legend_respects_graph_room_and_dock_width() {
+        assert_eq!(constrained_legend_width(205.0, 900.0), 205.0);
+        assert_eq!(constrained_legend_width(400.0, 320.0), 174.0);
+        assert_eq!(constrained_legend_width(205.0, 250.0), 104.0);
+        assert_eq!(constrained_legend_width(205.0, 0.0), 0.0);
     }
 
     #[test]

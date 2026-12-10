@@ -752,6 +752,9 @@ impl ComposeCraftApp {
             ui.label(format!("frame: {frame}    time: {time:.6}"));
             ui.weak("Additional JSON fields (frame and time are read-only)");
             if let Some(resolved) = self.effect_session.as_ref().and_then(|session| session.resolved_geometry_preview(graph.context_fields(), frame)) {
+                if let Some(missing) = resolved.get("geometry:missing") {
+                    ui.colored_label(Color32::LIGHT_RED, format!("AniCraft geometry selectors not found: {missing}"));
+                }
                 egui::CollapsingHeader::new("AniCraft geometry (live preview, read-only)").show(ui, |ui| {
                     ui.monospace(serde_json::to_string_pretty(&resolved).unwrap_or_default());
                 });
@@ -3621,14 +3624,33 @@ impl ComposeCraftApp {
             NodeOp::ImageInput => { ui.label("External input supplied by an application host."); }
             NodeOp::DataFilter { excluded } => {
                 ui.label("DataFilter — inspect and selectively pass named channels");
-                let key = egui::Id::new(("data-filter-preview", node.id, self.timeline_channel.frame()));
+                // The AniCraft FX host may publish new named points while the
+                // timeline frame stays unchanged. Invalidate the channel list
+                // on a new host snapshot as well as on graph edits.
+                let host_revision = self.effect_session.as_ref().map_or(0, |session| session.host_context_revision());
+                let graph_revision = self.controller.lock().expect("controller lock").graph_render_revision();
+                let key = egui::Id::new(("data-filter-preview", node.id, self.timeline_channel.frame(), graph_revision, host_revision));
                 let mut cached = ui.ctx().data(|data| data.get_temp::<Result<Vec<(String, String)>, String>>(key));
                 let refresh = ui.small_button("Refresh input channels").clicked();
+                if let Some(missing) = self.effect_session.as_ref()
+                    .and_then(|session| session.resolved_geometry_preview(graph.context_fields(), self.timeline_channel.frame()))
+                    .and_then(|context| context.get("geometry:missing").cloned()) {
+                    ui.colored_label(Color32::LIGHT_RED, format!("AniCraft geometry not found: {missing}"));
+                }
                 if (refresh || cached.is_none()) && node.inputs[0].is_some() {
                     let source = node.inputs[0].expect("connected data filter");
                     let settings = self.controller.lock().expect("controller lock").settings().clone();
-                    let external = transient_diagnostics::file_source(std::sync::Arc::new(graph.clone()));
-                    let result = transient_diagnostics::inspect_channels(graph.clone(), settings, (source, node.input_outputs.first().copied().unwrap_or(0)), self.timeline_channel.frame(), external);
+                    let mut inspected = graph.clone();
+                    let external: std::sync::Arc<dyn composition_node_api::ExternalSource> = if let Some(session) = &self.effect_session {
+                        if let Ok(context) = session.context_node(inspected.context_fields(), self.timeline_channel.frame(), self.timeline_channel.time()) {
+                            inspected.set_context_override(context);
+                        }
+                        if let Some(reader) = inspected.nodes().iter().find(|candidate| candidate.name == composecraft_runtime::INPUT_NAME).map(|candidate| candidate.id) {
+                            let raster = session.float_raster().map(|(width, height, _, pixels)| (*width, *height, pixels.clone()));
+                            std::sync::Arc::new(transient_diagnostics::HostFileSource::new(std::sync::Arc::new(inspected.clone()), reader, raster))
+                        } else { transient_diagnostics::file_source(std::sync::Arc::new(inspected.clone())) }
+                    } else { transient_diagnostics::file_source(std::sync::Arc::new(inspected.clone())) };
+                    let result = transient_diagnostics::inspect_channels(inspected, settings, (source, node.input_outputs.first().copied().unwrap_or(0)), self.timeline_channel.frame(), external);
                     ui.ctx().data_mut(|data| data.insert_temp(key, result.clone()));
                     cached = Some(result);
                 }

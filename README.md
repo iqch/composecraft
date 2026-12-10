@@ -1,3 +1,10 @@
+## CC-R145 — 2026-12-10 — Diagnostics dock layout and AniCraft geometry inspection
+
+- Diagnostics fills the existing lower dock with a resizable node legend and full-height graph (no fixed 170 px plot minimum and no wasted gap between columns). The plot draws selected node curves in their node colors.
+- Hovering directly on a sampled point or a line segment displays a tooltip **at the cursor** with node name, frame (fractional when hovering between samples), and interpolated execution time in milliseconds.
+- DataFilter uses the same live AniCraft context and host raster source as the render path for input-channel inspection. When the host updates `geometry:points` at the same frame, the inspector cache invalidates and shows current typed Point channels. Missing MovieClip selectors appear explicitly as `geometry:missing`.
+- Adds tests for line interpolation, typed Point inspection and repeated same-frame host-context updates. No Craft Compositor CORE library change is required. Source-only; Cargo/Windows GUI verification pending.
+
 ## CC-R133 — Packet data nodes (candidate)
 
 Point, DataFilter and DataMerge are available in the built-in Node Graph catalog. DataFilter inspects named channels and types, Point edits multiple coordinates/colors, and DataMerge has a configurable input count. Requires the R56 Craft Compositor library published on the dependency branch. Rust/Cargo and Windows GUI verification pending.

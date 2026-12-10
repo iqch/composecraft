@@ -257,6 +257,21 @@ mod tests {
     use composition_core::{NodeOp, OutputPort, OutputKind};
 
     #[test]
+    fn host_point_channels_reach_data_filter_inspection() {
+        use composition_core::{ContextNode, Graph, NodeOp};
+        let mut graph = Graph::new();
+        let input = graph.add(NodeOp::ExternalSource { excluded: Vec::new() }, composecraft_runtime::INPUT_NAME).unwrap();
+        graph.set_context_override(ContextNode::from_json(1, 1.0, &serde_json::json!({
+            "geometry:points": {"OBJ.emitter": [23.0, 51.0]}
+        })).unwrap());
+        let source: Arc<dyn ExternalSource> = Arc::new(HostFileSource::new(
+            Arc::new(graph.clone()), input, Some((4, 4, vec![[0.0; 4]; 16]))
+        ));
+        let channels = inspect_channels(graph, ProjectSettings { width: 4, height: 4, ..Default::default() }, (input, 0), 1, source).unwrap();
+        assert!(channels.iter().any(|(name, kind)| name == "points.OBJ.emitter" && kind == "Point"));
+    }
+
+    #[test]
     fn tap_is_not_part_of_graph_serialization() {
         let mut graph = Graph::new();
         let source = graph.add(NodeOp::ImageInput, "Source").unwrap();

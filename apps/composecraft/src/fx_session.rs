@@ -14,6 +14,7 @@ pub(crate) struct EffectFileSession {
     host_timing: Option<(i32, f64)>,
     host_context: Option<ContextFields>,
     host_selectors: Option<ContextFields>,
+    host_context_revision: u64,
     pub(crate) title: String,
     published_semantics: String,
     published_document: String,
@@ -22,7 +23,7 @@ pub(crate) struct EffectFileSession {
 
 impl EffectFileSession {
     pub(crate) fn new(path: impl Into<PathBuf>, title: String, raster_path: Option<PathBuf>) -> Self {
-        Self { path: path.into(), raster_path, raster_version: None, float_raster: None, native_curves: Vec::new(), layer_bounds: None, host_timing: None, host_context: None, host_selectors: None, title, published_semantics: String::new(), published_document: String::new(), published_tweak_generation: None }
+        Self { path: path.into(), raster_path, raster_version: None, float_raster: None, native_curves: Vec::new(), layer_bounds: None, host_timing: None, host_context: None, host_selectors: None, host_context_revision: 0, title, published_semantics: String::new(), published_document: String::new(), published_tweak_generation: None }
     }
 
     pub(crate) fn native_curves(&self) -> &[composition_core::CurveFile] { &self.native_curves }
@@ -32,6 +33,7 @@ impl EffectFileSession {
     pub(crate) fn layer_bounds(&self) -> Option<[u32; 4]> { self.layer_bounds }
     pub(crate) fn host_timing(&self) -> Option<(i32,f64)> { self.host_timing }
     pub(crate) fn raster_path(&self) -> Option<&std::path::Path> { self.raster_path.as_deref() }
+    pub(crate) fn host_context_revision(&self) -> u64 { self.host_context_revision }
 
     /// Host values are transient: only merge resolved geometry while the host
     /// frame and the authored selectors match. Never publish these values as
@@ -75,6 +77,7 @@ impl EffectFileSession {
         if metadata.len() > 2 * 1024 * 1024 { self.layer_bounds = None; return; }
         let Ok(bytes) = std::fs::read(bounds_path) else { return; };
         let Ok(data) = serde_json::from_slice::<Value>(&bytes) else { return; };
+        let before = (self.host_timing, self.host_context.clone(), self.host_selectors.clone(), self.layer_bounds);
         self.host_timing = data.get("context").and_then(|c| Some((i32::try_from(c.get("frame")?.as_i64()?).ok()?, c.get("time")?.as_f64().filter(|v| v.is_finite())?)));
         self.host_context = data.get("context").and_then(|c| serde_json::from_value::<ContextFields>(c.clone()).ok());
         if let Some(fields) = &mut self.host_context { fields.remove("frame"); fields.remove("time"); }
@@ -88,6 +91,9 @@ impl EffectFileSession {
             Some([bounds[0], bounds[1], bounds[2], bounds[3]])
         });
         self.layer_bounds = parsed;
+        if before != (self.host_timing, self.host_context.clone(), self.host_selectors.clone(), self.layer_bounds) {
+            self.host_context_revision = self.host_context_revision.wrapping_add(1);
+        }
     }
 
     pub(crate) fn request_raster(&self) -> Result<(), String> {
@@ -262,6 +268,31 @@ mod tests {
         assert!(path.with_extension("request").is_file());
         let _ = std::fs::remove_file(path.with_extension("request"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn host_geometry_change_invalidates_inspector_without_changing_frame() {
+        let path = std::env::temp_dir().join(format!("cc-fx-points-{}-{}.png", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let bounds = path.with_extension("bounds.json");
+        image::save_buffer_with_format(&path, &[0, 0, 0, 0], 1, 1, image::ColorType::Rgba8, image::ImageFormat::Png).unwrap();
+        let metadata = |x| json!({
+            "canvas": [1, 1], "layer_bounds": [0, 0, 1, 1],
+            "context_selectors": {"geometry:points": ["OBJ.emitter"]},
+            "context": {"frame": 1, "time": 1.0, "geometry:points": {"OBJ.emitter": [x, 7.0]}}
+        });
+        std::fs::write(&bounds, serde_json::to_vec(&metadata(12.0)).unwrap()).unwrap();
+        let mut session = EffectFileSession::new("session.json", "Test".into(), Some(path.clone()));
+        assert!(session.raster_update().unwrap().is_some());
+        let before = session.host_context_revision();
+        assert!(before > 0);
+        let authored = serde_json::from_value(json!({"geometry:points": ["OBJ.emitter"]})).unwrap();
+        assert_eq!(session.preview_fields(&authored, 1)["geometry:points"]["OBJ.emitter"], json!([12.0, 7.0]));
+        std::fs::write(&bounds, serde_json::to_vec(&metadata(83.0)).unwrap()).unwrap();
+        assert!(session.raster_update().unwrap().is_none(), "the raster is unchanged");
+        assert_ne!(session.host_context_revision(), before, "the inspector must refresh its channels");
+        assert_eq!(session.preview_fields(&authored, 1)["geometry:points"]["OBJ.emitter"], json!([83.0, 7.0]));
+        std::fs::remove_file(bounds).unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

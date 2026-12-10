@@ -31,6 +31,8 @@ mod python_editor;
 use python_editor::PythonEditor;
 #[path = "timeline_channel.rs"]
 mod timeline_channel;
+#[path = "performance_diagnostics.rs"]
+mod performance_diagnostics;
 use timeline_channel::{FrameChanged, FrameSubscription, TimelineChannel};
 use composition_engine::{EvaluationContext, NodeExecutionStats};
 use serde_json::{json, Value};
@@ -40,7 +42,7 @@ use std::time::{Duration, Instant};
 
 #[path = "gui_document.rs"]
 mod gui_document;
-use gui_document::{GuiDocument, NodePorts, Port, Side};
+use gui_document::{GuiDocument, NodePorts, Port, PortSlot, Side};
 use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "python")]
@@ -344,7 +346,7 @@ struct ComposeCraftApp {
     viewer_background_rgb: [f32; 3],
     show_viewer_background_picker: bool,
     viewer_background_picker_position: Pos2,
-    moving_port: Option<(NodeId, Option<usize>)>,
+    moving_port: Option<(NodeId, PortSlot)>,
     rewire_original: Option<(NodeId, usize)>,
     dragged_node: Option<NodeId>,
     group_drag_node: Option<NodeId>,
@@ -396,6 +398,8 @@ struct ComposeCraftApp {
     writer_refresh_pending: bool,
     node_diagnostics_display: HashMap<i32, HashMap<NodeId, NodeExecutionStats>>,
     node_diagnostics_visible_frame: Option<i32>,
+    performance_diagnostics: performance_diagnostics::PerformanceDiagnostics,
+    performance_diagnostics_tab: bool,
     viewer_aborted: Option<(i32, String)>,
     thumbnail_server: RenderServer<egui::ColorImage>,
     thumbnail_job: Option<(NodeId, i32, String, String)>,
@@ -586,6 +590,8 @@ impl ComposeCraftApp {
             writer_refresh_pending: false,
             node_diagnostics_display: HashMap::new(),
             node_diagnostics_visible_frame: None,
+            performance_diagnostics: performance_diagnostics::PerformanceDiagnostics::new(),
+            performance_diagnostics_tab: false,
             viewer_aborted: None,
             thumbnail_server: RenderServer::new("composecraft-thumbnail"),
             thumbnail_job: None,
@@ -1001,6 +1007,7 @@ impl ComposeCraftApp {
     fn after_document_change(&mut self) {
         self.node_diagnostics_display.clear();
         self.node_diagnostics_visible_frame = None;
+        self.performance_diagnostics.clear();
         self.viewer_aborted = None;
         self.timeline_channel.set_frame(self.timeline_channel.frame());
         self.diagnostic_taps.clear(); self.selected_diagnostic = None;
@@ -1459,7 +1466,7 @@ impl ComposeCraftApp {
             workspace_collapsed: self.workspace_collapsed,
             tool_dock_height: self.tool_dock_height,
             console_visible: self.show_console,
-            editor_tab: if self.console_active { 2 } else if self.curve_tab { 1 } else { 0 },
+            editor_tab: if self.performance_diagnostics_tab && Self::performance_diagnostics_enabled() { 3 } else if self.console_active { 2 } else if self.curve_tab { 1 } else { 0 },
             render_queue_visible: self.show_render_queue,
             active_tool_tab: 1,
             pinned_inspectors: {
@@ -1513,6 +1520,7 @@ impl ComposeCraftApp {
                 self.show_console = doc.console_visible;
                 self.console_active = doc.console_visible && (doc.editor_tab == 2 || (doc.editor_tab == 0 && doc.active_tool_tab == 0));
                 self.curve_tab = doc.editor_tab == 1;
+                self.performance_diagnostics_tab = doc.editor_tab == 3 && Self::performance_diagnostics_enabled();
                 self.show_render_queue = doc.render_queue_visible;
                 self.console_floating = false;
                 self.render_queue_floating = false;
@@ -2083,6 +2091,10 @@ impl ComposeCraftApp {
     }
 
     fn update_preview(&mut self, ctx: &egui::Context) {
+        if self.performance_diagnostics.is_running() {
+            ctx.request_repaint_after(Duration::from_millis(75));
+            return;
+        }
         if let Some(session) = &mut self.effect_session {
             let previous_timing = session.host_timing();
             let first_source = self.remote_source_preview.is_none();
@@ -2866,7 +2878,7 @@ impl ComposeCraftApp {
                     let index = (1..).find(|i| !splines.iter().any(|s| s.name == format!("value{i}"))).unwrap_or(1);
                     spline.name = format!("value{index}"); splines.push(spline); changed = true;
                 }
-                if ui.button("Curve Editor").clicked() { self.curve_tab = true; self.console_active = false; }
+                if ui.button("Curve Editor").clicked() { self.curve_tab = true; self.console_active = false; self.performance_diagnostics_tab = false; }
             }
             NodeOp::Solid { rgba } => {
                 ui.horizontal(|ui| {
@@ -5864,11 +5876,40 @@ impl ComposeCraftApp {
             }
     }
 
+    fn performance_diagnostics_enabled() -> bool {
+        std::env::var("COMPOSECRAFT_NODE_DIAGNOSTICS").is_ok_and(|value| value.eq_ignore_ascii_case("ON"))
+    }
+
+    fn draw_performance_diagnostics(&mut self, ui: &mut egui::Ui) {
+        let (graph, settings, workers) = {
+            let controller = self.controller.lock().expect("controller lock");
+            (controller.graph().clone(), controller.settings().clone(), controller.render_workers())
+        };
+        let nodes: Vec<_> = graph.nodes().iter().map(|node| {
+            let color = if node.disabled { Color32::from_gray(100) }
+                else { node.color.map(|rgb| Color32::from_rgb(rgb[0], rgb[1], rgb[2])).unwrap_or_else(|| Self::class_color(&node.op)) };
+            performance_diagnostics::NodeLegend { id: node.id, name: node.name.clone(), color }
+        }).collect();
+        let action = self.performance_diagnostics.show(ui, &nodes, settings.first_frame, settings.last_frame);
+        if action == performance_diagnostics::Action::Cancel { self.dirty = true; }
+        if action == performance_diagnostics::Action::Calculate {
+            let outputs: Vec<NodeId> = graph.nodes().iter().filter(|node| !node.disabled && matches!(node.op, NodeOp::Viewer)).map(|node| node.id).collect();
+            if !outputs.is_empty() {
+                self.playing = false;
+                self.cancel_viewer_render();
+                self.performance_diagnostics.start(graph, settings, outputs, workers, ui.ctx().clone());
+            } else {
+                self.performance_diagnostics.set_error("Add a Viewer node to calculate diagnostics".into());
+            }
+        }
+    }
+
     fn open_console_dock(&mut self) {
         self.show_console = true;
         self.console_active = true;
         self.console_floating = false;
         self.curve_tab = false;
+        self.performance_diagnostics_tab = false;
         self.graph_collapsed = false;
     }
 
@@ -6135,7 +6176,7 @@ impl ComposeCraftApp {
             if hovered && ui.ctx().input(|input| input.pointer.primary_down()) {
                 if let (Some(node), Some(location), Some(pointer)) = (graph.node(node_id), positions.get(&node_id), ui.ctx().pointer_hover_pos()) {
                     let (side, t) = Self::port_nearest(rect_of(node, *location), pointer);
-                    if let Some(ports) = self.node_ports.get_mut(&node_id) { ports.relocate(selected, side, t); }
+                    if let Some(ports) = self.node_ports.get_mut(&node_id) { ports.relocate(selected, node.outputs.len(), side, t); }
                 }
             } else if !ui.ctx().input(|input| input.pointer.primary_down()) {
                 self.moving_port = None;
@@ -6247,7 +6288,7 @@ impl ComposeCraftApp {
             let response = ui.interact(box_rect, egui::Id::unique(("graph-node", node.id)), Sense::click_and_drag());
             if response.secondary_clicked() { self.graph_context_anchor = ui.ctx().pointer_hover_pos().or(Some(box_rect.center())); }
             response.context_menu(|ui| self.graph_context_menu(ui, Some(node)));
-            if response.double_clicked() && matches!(node.op, NodeOp::AnimCurve { .. }) { self.curve_tab = true; self.console_active = false; self.select_only(node.id); }
+            if response.double_clicked() && matches!(node.op, NodeOp::AnimCurve { .. }) { self.curve_tab = true; self.console_active = false; self.performance_diagnostics_tab = false; self.select_only(node.id); }
             else if response.double_clicked() && matches!(node.op, NodeOp::Container { .. }) { self.enter_container(node.id); }
             else if response.clicked() { self.select_node_with_modifiers(node.id, ui.ctx().input(|input| input.modifiers)); }
             if response.drag_started() {
@@ -6279,32 +6320,21 @@ impl ComposeCraftApp {
                 }
             }
             let Some(ports) = self.node_ports.get(&node.id).cloned() else { continue; };
-            if !node.outputs.is_empty() && !matches!(node.op, NodeOp::Viewer) {
-                let output = Self::port_at(box_rect, ports.output);
-                let channels = Self::output_socket_channels(&graph, node, 0, 0);
-                painter.circle_filled(output, (5.0 * zoom).max(3.0), Self::output_socket_color(&channels));
-                let port_response = ui.interact(Rect::from_center_size(output, Vec2::splat((19.0 * zoom).max(12.0))), egui::Id::unique(("graph-output-port", node.id)), Sense::click_and_drag()).on_hover_text(Self::output_socket_tooltip(node, 0, &channels));
+            for output_index in 0..node.outputs.len() {
+                let Some(port) = ports.output_port(output_index) else { continue; };
+                let point = Self::port_at(box_rect, port);
+                let channels = Self::output_socket_channels(&graph, node, output_index, 0);
+                painter.circle_filled(point, (5.0 * zoom).max(3.0), Self::output_socket_color(&channels));
+                let response = ui.interact(Rect::from_center_size(point, Vec2::splat((19.0 * zoom).max(12.0))), egui::Id::unique(("graph-output-port", node.id, output_index)), Sense::click_and_drag()).on_hover_text(Self::output_socket_tooltip(node, output_index, &channels));
                 let ctrl = ui.ctx().input(|input| input.modifiers.ctrl);
-                if port_response.drag_started() && ctrl {
-                    self.moving_port = Some((node.id, None));
+                if response.drag_started() && ctrl {
+                    self.moving_port = Some((node.id, PortSlot::Output(output_index)));
                     self.pending_source = None;
                     self.pending_input = None;
                     self.wire_dragging = false;
-                } else if port_response.clicked() || (port_response.drag_started() && !ctrl) {
+                } else if response.clicked() || response.drag_started() {
                     self.pending_source = Some(node.id);
-                    self.pending_source_output = 0;
-                    self.rewire_original = None;
-                    self.wire_dragging = port_response.drag_started();
-                }
-            }
-            for (output_index, port) in ports.extra_outputs.iter().enumerate() {
-                let point = Self::port_at(box_rect, *port);
-                let channels = Self::output_socket_channels(&graph, node, output_index + 1, 0);
-                painter.circle_filled(point, (5.0 * zoom).max(3.0), Self::output_socket_color(&channels));
-                let response = ui.interact(Rect::from_center_size(point, Vec2::splat((19.0 * zoom).max(12.0))), egui::Id::unique(("graph-extra-output", node.id, output_index)), Sense::click_and_drag()).on_hover_text(Self::output_socket_tooltip(node, output_index + 1, &channels));
-                if response.clicked() || response.drag_started() {
-                    self.pending_source = Some(node.id);
-                    self.pending_source_output = output_index + 1;
+                    self.pending_source_output = output_index;
                     self.rewire_original = None;
                     self.wire_dragging = response.drag_started();
                 }
@@ -6319,7 +6349,7 @@ impl ComposeCraftApp {
                 let response = ui.interact(Rect::from_center_size(point, Vec2::splat((19.0 * zoom).max(12.0))), egui::Id::unique(("graph-input-port", node.id, input)), Sense::click_and_drag()).on_hover_text(&input_label);
                 let ctrl = ui.ctx().input(|input| input.modifiers.ctrl);
                 if response.drag_started() && ctrl {
-                    self.moving_port = Some((node.id, Some(input)));
+                    self.moving_port = Some((node.id, PortSlot::Input(input)));
                     self.pending_source = None;
                     self.pending_input = None;
                     self.wire_dragging = false;
@@ -6379,13 +6409,12 @@ impl ComposeCraftApp {
             }
             if ui.ctx().input(|input| input.pointer.primary_released()) {
                 if let Some(pointer) = ui.ctx().pointer_hover_pos().filter(|_| hovered) {
-                    let source = graph.nodes().iter().filter(|node| !matches!(node.op, NodeOp::Viewer)).find(|node| {
-                        if let (Some(position), Some(ports)) = (positions.get(&node.id), self.node_ports.get(&node.id)) {
-                            Self::port_at(rect_of(node, *position), ports.output).distance(pointer) <= (13.0 * zoom).max(10.0)
-                        } else { false }
-                    }).map(|node| node.id);
-                    if let Some(from) = source {
-                        self.command("graph.connect", json!({"from":from,"to":target,"input":index}));
+                    let source = graph.nodes().iter().find_map(|node| {
+                        let (Some(position), Some(ports)) = (positions.get(&node.id), self.node_ports.get(&node.id)) else { return None; };
+                        (0..node.outputs.len()).find(|&output| ports.output_port(output).is_some_and(|port| Self::port_at(rect_of(node, *position), port).distance(pointer) <= (13.0 * zoom).max(10.0))).map(|output| (node.id, output))
+                    });
+                    if let Some((from, output)) = source {
+                        self.command("graph.connect", json!({"from":from,"output":output,"to":target,"input":index}));
                     } else if self.rewire_original == Some((target, index)) {
                         self.command("graph.disconnect", json!({"to":target,"input":index}));
                     }
@@ -6559,15 +6588,16 @@ impl ComposeCraftApp {
 impl ComposeCraftApp {
     fn node_graph_panel(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
         ui.horizontal(|ui| {
-            if ui.selectable_label(!self.curve_tab && !self.console_active, "Node Graph").clicked() { self.curve_tab = false; self.console_active = false; }
-            if ui.selectable_label(self.curve_tab && !self.console_active, "Curve Editor").clicked() { self.curve_tab = true; self.console_active = false; }
+            if ui.selectable_label(!self.curve_tab && !self.console_active && !self.performance_diagnostics_tab, "Node Graph").clicked() { self.curve_tab = false; self.console_active = false; self.performance_diagnostics_tab = false; }
+            if ui.selectable_label(self.curve_tab && !self.console_active && !self.performance_diagnostics_tab, "Curve Editor").clicked() { self.curve_tab = true; self.console_active = false; self.performance_diagnostics_tab = false; }
             ui.add_enabled(false, egui::Button::new("Dope Sheet"));
             if ui.selectable_label(self.console_active && self.show_console, "Python Console").clicked() { self.open_console_dock(); }
+            if Self::performance_diagnostics_enabled() && ui.selectable_label(self.performance_diagnostics_tab, "Diagnostics").clicked() { self.performance_diagnostics_tab = true; self.console_active = false; self.curve_tab = false; }
             if self.console_active && self.show_console {
                 if ui.small_button("Float").clicked() { self.console_floating = true; self.console_active = false; }
                 if ui.small_button("×").clicked() { self.show_console = false; self.console_active = false; }
             }
-            if !(self.console_active && self.show_console) {
+            if !(self.console_active && self.show_console) && !self.performance_diagnostics_tab {
                 ui.separator();
                 if ui.small_button("Context").clicked() { self.context_editor_open = !self.context_editor_open; }
             }
@@ -6576,10 +6606,15 @@ impl ComposeCraftApp {
                 let has_pending = self.controller.lock().expect("controller lock").has_pending_tweaks();
                 if ui.add_enabled(has_pending, egui::Button::new("Key (Ctrl+K)")).clicked() { self.command("tweak.commit", Value::Null); }
             }
-            if !self.curve_tab && !self.console_active && ui.small_button("All (Home)").clicked() { self.frame_all_nodes(); }
-            if !self.curve_tab && !self.console_active && ui.small_button("Selected (F)").clicked() { self.frame_nodes(); }
-            if !self.curve_tab && !self.console_active { ui.add(egui::Slider::new(&mut self.graph_zoom, 0.15..=4.0).logarithmic(true).text("Zoom")); }
+            if !self.curve_tab && !self.console_active && !self.performance_diagnostics_tab && ui.small_button("All (Home)").clicked() { self.frame_all_nodes(); }
+            if !self.curve_tab && !self.console_active && !self.performance_diagnostics_tab && ui.small_button("Selected (F)").clicked() { self.frame_nodes(); }
+            if !self.curve_tab && !self.console_active && !self.performance_diagnostics_tab { ui.add(egui::Slider::new(&mut self.graph_zoom, 0.15..=4.0).logarithmic(true).text("Zoom")); }
         });
+        if self.performance_diagnostics_tab && Self::performance_diagnostics_enabled() {
+            self.graph_canvas = None;
+            self.draw_performance_diagnostics(ui);
+            return;
+        }
         if self.context_editor_open && !self.console_active { self.context_editor(ui.ctx()); }
         if self.console_active && self.show_console && !self.console_floating {
             self.graph_canvas = None;
@@ -7064,6 +7099,7 @@ impl eframe::App for ComposeCraftApp {
         }
         self.python_editor.save(false);
         self.collect_diagnostic_reports(&ctx);
+        if self.performance_diagnostics.poll(&ctx) { self.dirty = true; }
         let shortcuts = !ctx.egui_wants_keyboard_input() && !self.console_active;
         if shortcuts {
             let shift = ctx.input(|input| input.modifiers.shift);
@@ -7073,7 +7109,7 @@ impl eframe::App for ComposeCraftApp {
                 self.search_context_target = None;
                 self.show_node_search = true;
             }
-            let graph_active = !self.curve_tab && self.graph_canvas.is_some_and(|canvas| ctx.pointer_hover_pos().is_some_and(|point| Self::pointer_on_layer(canvas, Some(point), egui::LayerId::background(), ctx.layer_id_at(point)))) && !self.show_node_search && !self.show_find_node && !self.show_rename && self.pending_action.is_none();
+            let graph_active = !self.curve_tab && !self.performance_diagnostics_tab && self.graph_canvas.is_some_and(|canvas| ctx.pointer_hover_pos().is_some_and(|point| Self::pointer_on_layer(canvas, Some(point), egui::LayerId::background(), ctx.layer_id_at(point)))) && !self.show_node_search && !self.show_find_node && !self.show_rename && self.pending_action.is_none();
             if graph_active && ctx.input(|input| input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace)) { self.delete_selected(); }
             if graph_active && ctrl && ctx.input(|input| input.key_pressed(egui::Key::C)) { self.copy_selected(&ctx); }
             let pasted = ctx.input(|input| input.events.iter().rev().find_map(|event| if let egui::Event::Paste(text) = event { Some(text.clone()) } else { None }));

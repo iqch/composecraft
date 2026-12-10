@@ -32,6 +32,12 @@ impl Port {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortSlot {
+    Input(usize),
+    Output(usize),
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NodePorts {
     pub inputs: Vec<Port>,
@@ -50,40 +56,39 @@ impl NodePorts {
     }
 
     pub fn ensure_outputs(&mut self, count: usize) {
-        self.extra_outputs.resize(count.saturating_sub(1), Port::new(Side::Bottom, 0.5));
-        if count > 1 && self.output.side == Side::Bottom {
-            self.output.t = 1.0 / (count + 1) as f32;
-        }
-        for (index, port) in self.extra_outputs.iter_mut().enumerate() {
-            if port.side == Side::Bottom { port.t = (index + 2) as f32 / (count + 1) as f32; }
-        }
+        let previous = self.extra_outputs.len();
+        let desired = count.saturating_sub(1);
+        if desired > previous {
+            if previous == 0 && self.output.side == Side::Bottom && (self.output.t - 0.5).abs() < 0.001 {
+                self.output.t = 1.0 / (count + 1) as f32;
+            }
+            for index in previous..desired { self.extra_outputs.push(Port::new(Side::Bottom, (index + 2) as f32 / (count + 1) as f32)); }
+        } else { self.extra_outputs.truncate(desired); }
     }
 
     pub fn output_port(&self, index: usize) -> Option<Port> {
         if index == 0 { Some(self.output) } else { self.extra_outputs.get(index - 1).copied() }
     }
 
-    pub fn relocate(&mut self, selected: Option<usize>, side: Side, target_t: f32) {
-        let mut all: Vec<(Option<usize>, Port)> = self.inputs.iter().enumerate().map(|(index, port)| (Some(index), *port)).collect();
-        all.push((None, self.output));
-        for (key, location) in &mut all {
-            if *key == selected {
-                location.side = side;
-                location.t = target_t.clamp(0.0, 1.0);
-            }
-        }
+    pub fn relocate(&mut self, selected: PortSlot, output_count: usize, side: Side, target_t: f32) {
+        let mut all: Vec<(PortSlot, Port)> = self.inputs.iter().enumerate().map(|(index, port)| (PortSlot::Input(index), *port)).collect();
+        if output_count > 0 { all.push((PortSlot::Output(0), self.output)); }
+        for (index, port) in self.extra_outputs.iter().take(output_count.saturating_sub(1)).enumerate() { all.push((PortSlot::Output(index + 1), *port)); }
+        if let Some((_, location)) = all.iter_mut().find(|(key, _)| *key == selected) {
+            location.side = side;
+            location.t = target_t.clamp(0.0, 1.0);
+        } else { return; }
         for edge in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
             let mut indices: Vec<usize> = (0..all.len()).filter(|index| all[*index].1.side == edge).collect();
             indices.sort_by(|a, b| all[*a].1.t.total_cmp(&all[*b].1.t));
             let count = indices.len();
-            for (order, index) in indices.into_iter().enumerate() {
-                all[index].1.t = (order + 1) as f32 / (count + 1) as f32;
-            }
+            for (order, index) in indices.into_iter().enumerate() { all[index].1.t = (order + 1) as f32 / (count + 1) as f32; }
         }
         for (key, location) in all {
             match key {
-                Some(index) => self.inputs[index] = location,
-                None => self.output = location,
+                PortSlot::Input(index) => self.inputs[index] = location,
+                PortSlot::Output(0) => self.output = location,
+                PortSlot::Output(index) => self.extra_outputs[index - 1] = location,
             }
         }
     }
@@ -210,7 +215,7 @@ mod tests {
     #[test]
     fn ports_balance_after_side_transfer() {
         let mut ports = NodePorts::new(2);
-        ports.relocate(Some(0), Side::Bottom, 0.1);
+        ports.relocate(PortSlot::Input(0), 1, Side::Bottom, 0.1);
         assert_eq!(ports.inputs[0].side, Side::Bottom);
         assert_eq!(ports.output.side, Side::Bottom);
         assert!((ports.inputs[0].t - 1.0 / 3.0).abs() < 0.001);
@@ -218,10 +223,49 @@ mod tests {
     }
 
     #[test]
+    fn curve_output_moves_without_reset_during_layout_refresh() {
+        let mut ports = NodePorts::new(2);
+        ports.ensure_outputs(2);
+        ports.relocate(PortSlot::Output(1), 2, Side::Right, 0.7);
+        assert_eq!(ports.extra_outputs[0].side, Side::Right);
+        assert_eq!(ports.output.side, Side::Bottom);
+        let original = ports.extra_outputs[0].t;
+        ports.ensure_outputs(2);
+        assert_eq!(ports.extra_outputs[0].t, original);
+        let persisted: NodePorts = serde_json::from_value(serde_json::to_value(&ports).unwrap()).unwrap();
+        assert_eq!(persisted.extra_outputs[0].side, Side::Right);
+        assert_eq!(persisted.extra_outputs[0].t, original);
+    }
+
+    #[test]
+    fn viewer_input_moves_without_nonexistent_output() {
+        let mut ports = NodePorts::new(1);
+        ports.ensure_outputs(0);
+        ports.relocate(PortSlot::Input(0), 0, Side::Bottom, 0.1);
+        assert_eq!(ports.inputs[0].side, Side::Bottom);
+        assert!((ports.inputs[0].t - 0.5).abs() < 0.001);
+        assert_eq!(ports.output.side, Side::Bottom);
+    }
+
+    #[test]
+    fn all_socket_types_share_side_redistribution() {
+        let mut ports = NodePorts::new(1);
+        ports.ensure_outputs(2);
+        ports.relocate(PortSlot::Output(1), 2, Side::Top, 0.8);
+        assert_eq!(ports.inputs[0].side, Side::Top);
+        assert_eq!(ports.extra_outputs[0].side, Side::Top);
+        assert!((ports.inputs[0].t - 1.0 / 3.0).abs() < 0.001);
+        assert!((ports.extra_outputs[0].t - 2.0 / 3.0).abs() < 0.001);
+        ports.relocate(PortSlot::Output(0), 2, Side::Top, 0.9);
+        assert_eq!(ports.output.side, Side::Top);
+        assert!((ports.output.t - 3.0 / 4.0).abs() < 0.001);
+    }
+
+    #[test]
     fn serialized_layout_restores_connections() {
         let mut snapshot = GuiDocument::default();
         snapshot.ports.insert(7, NodePorts::new(2));
-        snapshot.ports.get_mut(&7).unwrap().relocate(Some(0), Side::Right, 0.8);
+        snapshot.ports.get_mut(&7).unwrap().relocate(PortSlot::Input(0), 1, Side::Right, 0.8);
         let decoded: GuiDocument = serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
         assert_eq!(decoded.ports.get(&7).unwrap().inputs[0].side, Side::Right);
     }

@@ -869,7 +869,6 @@ impl ComposeCraftApp {
         self.thumbnail_failures.clear();
     }
 
-
     /// Redirect edits of bound parameters into an ephemeral tweak or source key.
     /// Retains all unbound changes in the ordinary graph command and never
     /// persists the overridden destination parameter itself.
@@ -2442,6 +2441,45 @@ impl ComposeCraftApp {
         });
     }
 
+    // Longer usage notes live in Node Info, not in the scroll-heavy Controls tab.
+    fn node_usage(op: &NodeOp) -> &'static [&'static str] {
+        match op {
+            NodeOp::Background { .. } => &["Optional raster input is composited with the generated color. Fallback dimensions apply without an input raster."],
+            NodeOp::Checkerboard { .. } => &["Optional raster input is composited with the checkerboard. Fallback dimensions apply without an input raster."],
+            NodeOp::Pattern { .. } => &["Scalar mask output: R=G=B in [0,1], alpha=1. Can drive Grade / ColorCorrect mask inputs.", "Spatial order: Zoom → Rotate → Offset, then Frequency. Rotation is about (0,0). Time is in frames; period is in field coordinates after Pixel Scale."],
+            NodeOp::VectorField { .. } => &["Signed vector field: R=X and G=Y in [-1,1], B=0, alpha=1. Connect to Displace input 2.", "Spatial order: Zoom → Rotate → Offset, then Frequency. Time is in frames; period is in field coordinates after Pixel Scale."],
+            NodeOp::Displace { .. } => &["Displacement amounts are image pixels. Input 1 is source raster; input 2 is the signed vector field. Without a field the source is unchanged."],
+            NodeOp::Fit { .. } => &["Input 1 is source raster; optional input 2 supplies raster dimensions. Without input 2, fallback size applies."],
+            NodeOp::Read { .. } => &["Reader supports PNG, JPEG, TIFF, BMP, TGA, WebP, EXR and SVG images."],
+            NodeOp::PolyCurve { .. } => &["With Input selected the live input curve drives the shape. Make an editable copy to change its control points.", "Rasterization is in output pixels independently of viewer zoom; subdivision settings affect colored NURBS. Length opacity is independent of width opacity."],
+            NodeOp::CurveRegion { .. } => &["Region uses two closed contours, outer then inner, with no stroke."],
+            NodeOp::SdfMeta { .. } => &["Pixar / RiBlobby-style implicit composition from closed curves and their fill colors.", "Reducing Inputs disconnects removed sockets while retaining the indices of remaining inputs."],
+            NodeOp::Crop { .. } => &["Crop is metadata: zero width or height extends to the image edge. Viewer and Writer honor the bounds; intermediate pixels remain unchanged."],
+            NodeOp::ChannelShuffle { .. } => &["Select RGBA channels or constants 0 and 1. Examples: A (single component), AAA1, R00A, G001."],
+            NodeOp::AlphaMult { .. } => &["Premultiply / unpremultiply linear RGBA. Most upstream images are already premultiplied."],
+            NodeOp::FourPoints { .. } => &["Map four image corners to new positions. Manual coordinates are normalized to the canvas (0 = top/left, 1 = bottom/right). Named Point channels use pixel coordinates and override manual corners when present."],
+            NodeOp::Symmetry { .. } => &["Mirror or repeat a sector radially. Manual center and axis coordinates are normalized; named Point inputs use pixel coordinates.", "Sway is available only when Sides is even."],
+            NodeOp::Line { .. } => &["Draw onto the input raster. Manual endpoint controls use pixel coordinates; named Point channels override them when available.", "Cap affects exposed ends of enabled line sections. Width Opacity: 0 is left edge, 1 is right edge; drag spline points, double-click to add and right-click to remove."],
+            NodeOp::RasterMix { .. } => &["0 = raster A, 1 = raster B; optional Mask multiplies the mix amount."],
+            NodeOp::ChannelMath { .. } => &["Per-channel operations on straight linear RGBA. Mask 0 preserves A; Mask 1 applies the selected operations."],
+            NodeOp::Merge { .. } => &["On Top composites B over A, clipped by A alpha. Transient passes A unchanged while B executes for side effects and is discarded."],
+            NodeOp::DataFilter { .. } => &["Selectively passes named channels, leaving other packet data unchanged."],
+            NodeOp::DataMerge { .. } => &["Merge channels in input order 1→N. For the same channel name and type, the highest input wins."],
+            NodeOp::Point { .. } => &["Add or update named points carrying position and RGBA."],
+            NodeOp::ParticleEmit { .. } => &["Append particles to a supplied ParticleSystem or create a new one. New system name is used only when no incoming system exists. Blank uses this node name.", "Empty Source name chooses the first compatible Point / Curve / Raster source. Input 1 accepts a particle packet; input 2 is an optional emission source.", "Particle generation and integration are CPU-parallel."],
+            NodeOp::ParticleSimulate { .. } => &["Integrates local positions and velocities, discarding expired particles. No FPS conversion."],
+            NodeOp::ParticleRender { .. } => &["Renders particles in CPU linear premultiplied RGBA. The first input supplies particles; with Apply to input, optional raster input 2 (or raster data in input 1) is the compositing background. Without a raster, fallback dimensions apply.", "Size scale controls stroke width; Velocity stroke scale controls length. Stroke center position: 0 = particle at tail, 0.5 = middle, 1 = head. Stroke falloff: 0 = fade outward from particle to both ends, 1 = no fade.", "Circle falloff: 0 = solid disc, 1 = linear alpha fade to circumference. Particle attributes remain available downstream."],
+            NodeOp::Push { .. } => &["Store a frame-indexed packet in RAM without removing its other channels. Fallback is used when Source is disconnected or the forced fallback frame is requested.", "Pull addresses Push by NAME, not node ID. Duplicate names are ambiguous."],
+            NodeOp::Pull { .. } => &["Read an already cached frame without evaluating Source. If missing, use that Push node's Fallback input or a transparent raster."],
+            NodeOp::CurveSelect { .. } => &["Filter native curves by name. Connect ExternalSource's Curves output or another CurveSelect."],
+            NodeOp::ExternalSource { .. } => &["Application-host source. Output 1: Raster + Curves; output 2: Raster; output 3: native Craft NURBS Curves. Geometry remains independent of raster pixels."],
+            NodeOp::Ofx { .. } => &["OpenFX plugin with CPU RGBA float image processing. Parameters and onscreen controls are loaded from the plugin."],
+            NodeOp::Container { .. } => &["Double-click or use Open Container to edit its internal graph. Contents are serialized as JSON in the container node."],
+            NodeOp::ImageInput => &["External input supplied by an application host."],
+            _ => &[],
+        }
+    }
+
     fn node_info(&mut self, ui: &mut egui::Ui, node_id: NodeId) {
         let graph = self.snapshot();
         let Some(node) = graph.node(node_id).cloned() else {
@@ -2457,6 +2495,26 @@ impl ComposeCraftApp {
                 ui.label(value);
                 ui.end_row();
             }
+        });
+        if let NodeOp::Ofx { plugin_identifier, plugin_path, inputs, .. } = &node.op {
+            ui.label(format!("OpenFX ID: {plugin_identifier}"));
+            ui.label(format!("Plugin file: {plugin_path}"));
+            ui.label(format!("Declared inputs: {inputs}"));
+        }
+        if let NodeOp::ContainerInput { index } | NodeOp::ContainerOutput { index } = &node.op {
+            ui.label(format!("Container socket: {}", index + 1));
+        }
+        if let NodeOp::Placeholder { inputs, outputs } = &node.op {
+            ui.label(format!("Missing reference: {inputs} inputs, {outputs} outputs"));
+        }
+        let usage = Self::node_usage(&node.op);
+        if !usage.is_empty() {
+            ui.separator();
+            ui.strong("Usage");
+            for note in usage { ui.label(*note); }
+        }
+        ui.collapsing("Bindings help", |ui| {
+            ui.label("Bindings accept Node.parameter, $context, components (a.x, b.y) and named nodes. Right-click to copy or paste.");
         });
         ui.separator();
         ui.label("Description");
@@ -2593,7 +2651,7 @@ impl ComposeCraftApp {
     fn length_opacity_editor(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Debug, profile: &mut Profile) -> bool {
         let mut changed = false;
         egui::CollapsingHeader::new("Length Opacity").id_salt(("length-opacity", &key)).show(ui, |ui| {
-            ui.weak("Alpha multiplier along the stroke, from start (0) to end (1). Independent of width opacity.");
+
             let mut remove = None;
             for index in 0..profile.points.len() {
                 let count = profile.points.len();
@@ -2665,7 +2723,7 @@ impl ComposeCraftApp {
             ]);
             changed |= ui.checkbox(invert, "Invert").changed();
         });
-        ui.small("Optional raster input: linear luma or a straight RGB / alpha channel. Mix controls overall strength.");
+
         changed
     }
 
@@ -2834,7 +2892,7 @@ impl ComposeCraftApp {
         }
     }
 
-    fn ofx_field_row(ui: &mut egui::Ui, node_id: NodeId, name: &str, parameters: &mut std::collections::BTreeMap<String, Value>, hidden: &BTreeSet<String>, described: &[composition_core::OnscreenControl], layout: &[composition_core::OfxParameterLayout]) -> bool {
+    fn ofx_field_row(ui: &mut egui::Ui, node_id: NodeId, name: &str, parameters: &mut std::collections::BTreeMap<String, Value>, _hidden: &BTreeSet<String>, described: &[composition_core::OnscreenControl], layout: &[composition_core::OfxParameterLayout]) -> bool {
         let kind = described.iter().find(|control| control.parameter == name).map(|control| &control.kind);
         let metadata = layout.iter().find(|item| item.name == name);
         let mut changed = false;
@@ -2846,11 +2904,7 @@ impl ComposeCraftApp {
                 } else {
                     changed |= Self::ofx_parameter_field(ui, node_id, name, value, kind);
                 }
-            } else {
-                ui.weak("<no default value>");
             }
-            if hidden.contains(name) { ui.weak("hidden"); }
-            if let Some(meta) = metadata { ui.small(meta.parameter_type.as_str()); }
         });
         changed
     }
@@ -2877,16 +2931,6 @@ impl ComposeCraftApp {
             ui.label("Select a node to edit its parameters.");
             return;
         };
-        ui.horizontal(|ui| {
-            ui.weak(format!("{}  #{}", Self::node_kind(&node.op), node.id));
-            if self.icon_assets.button(ui, "center-focus", 14.0).on_hover_text("Center this node in Node Graph").clicked() {
-                let previous = self.selected;
-                self.selected = Some(node.id);
-                self.center_selected_node();
-                self.selected = previous;
-            }
-        });
-        ui.separator();
         let mut operation = node.op.clone();
         if !node.bindings.is_empty() {
             let frame = self.timeline_channel.frame();
@@ -2941,7 +2985,7 @@ impl ComposeCraftApp {
                     ui.label("×");
                     changed |= Self::number_field(ui, (node.id, "fallback-height"), height).then(|| *height = (*height).clamp(1, 32768)).is_some();
                 });
-                ui.weak("Optional raster input 1: the generated color is composited over the upstream raster. If disconnected, the fallback size drives the output.");
+
             }
             NodeOp::Checkerboard { color_a, color_b, cell_size, width, height } => {
                 ui.horizontal(|ui| { ui.label("Color A"); changed |= ui.color_edit_button_rgba_unmultiplied(color_a).changed(); });
@@ -2956,11 +3000,11 @@ impl ComposeCraftApp {
                     ui.label("×");
                     changed |= Self::number_field(ui, (node.id, "fallback-height"), height).then(|| *height = (*height).clamp(1, 32768)).is_some();
                 });
-                ui.weak("Optional raster input 1: the checkerboard is composited over the upstream raster. If disconnected, the fallback size drives the output.");
+
             }
             NodeOp::Pattern { settings } => {
                 changed |= Self::pattern_settings_editor(ui, node.id, settings);
-                ui.weak("Output: scalar mask, R=G=B in [0,1], Alpha=1. Connect to Grade / ColorCorrect Mask input.");
+
             }
             NodeOp::VectorField { settings, mode } => {
                 changed |= Self::pattern_settings_editor(ui, node.id, settings);
@@ -2970,10 +3014,10 @@ impl ComposeCraftApp {
                         ("Independent", FieldVectorMode::Independent), ("Gradient", FieldVectorMode::Gradient), ("Curl", FieldVectorMode::Curl),
                     ]);
                 });
-                ui.weak("Signed vector: R=X and G=Y in [-1,1], B=0, Alpha=1. Feed Displace input 2.");
+
             }
             NodeOp::Displace { amount, border, interpolation } => {
-                ui.label("Displacement in image pixels");
+
                 changed |= Self::scalar_parameter_row(ui, node.id, "Strength X", &mut amount[0], -64.0, 64.0, false);
                 changed |= Self::scalar_parameter_row(ui, node.id, "Strength Y", &mut amount[1], -64.0, 64.0, false);
                 for axis in amount.iter_mut() { *axis = (*axis).clamp(-512.0, 512.0); }
@@ -2989,7 +3033,7 @@ impl ComposeCraftApp {
                         ("Color", FitBorderMode::Color), ("Clamp", FitBorderMode::Clamp), ("Periodic", FitBorderMode::Periodic),
                     ]);
                 });
-                ui.weak("Input 1: Source raster. Input 2: signed Vector Field (R=X, G=Y). Without a field, output equals Source.");
+
             }
             NodeOp::Fit { mode, align, border, bgcolor, interpolation, width, height } => {
                 ui.horizontal(|ui| {
@@ -3023,11 +3067,10 @@ impl ComposeCraftApp {
                     ui.label("Align");
                     changed |= Self::enum_dropdown(ui, (node.id, "align"), align, align_items);
                 });
-                ui.weak("Input 1: source raster. Input 2: optional raster/size. Unconnected input 2 uses fallback size.");
+
             }
             NodeOp::Read { filename, first_frame, last_frame, before, after } => {
-                let event = self.bind_node_timeline(node.id);
-                ui.weak(format!("{} = {} · revision {}", timeline_channel::FRAME_CHANNEL, event.frame, event.revision));
+                self.bind_node_timeline(node.id);
                 ui.label("File");
                 ui.horizontal(|ui| {
                     if ui.small_button("…").on_hover_text("Choose input image").clicked() {
@@ -3049,7 +3092,7 @@ impl ComposeCraftApp {
                     changed |= Self::number_field(ui, (node.id, "last-frame"), last_frame);
                 });
                 ui.horizontal(|ui| {
-                    ui.weak("Reader: PNG, JPEG, TIFF, BMP, TGA, WebP, EXR.");
+
                     if ui.small_button("Inspect raster").clicked() {
                         let result = self.controller.lock().expect("controller lock").reader_raster_format(node.id);
                         self.status = match result {
@@ -3064,8 +3107,7 @@ impl ComposeCraftApp {
             }
             NodeOp::Write { filename, first_frame, last_frame, frame_increment, renderable, format, force_resolution, roi_rows, delay, border, interpolation } => {
                 changed |= ui.checkbox(renderable, "Renderable").on_hover_text("Participates in explicit render jobs and diagnostic HTTP rendering; Viewer is unaffected").changed();
-                let event = self.bind_node_timeline(node.id);
-                ui.weak(format!("{} = {} · revision {}", timeline_channel::FRAME_CHANNEL, event.frame, event.revision));
+                self.bind_node_timeline(node.id);
                 ui.label("File");
                 ui.horizontal(|ui| {
                     if ui.small_button("…").on_hover_text("Choose output image").clicked() {
@@ -3094,18 +3136,16 @@ impl ComposeCraftApp {
                 ui.horizontal(|ui| {
                     changed |= ui.checkbox(force_resolution, "Force resolution").changed();
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Output size");
-                    if *force_resolution {
+                if *force_resolution {
+                    ui.horizontal(|ui| {
+                        ui.label("Output size");
                         let target = format.get_or_insert_with(|| composition_core::RasterFormat::rgba32f(Some([1920, 1080])));
                         let dimensions = target.dimensions.get_or_insert([1920, 1080]);
                         changed |= Self::number_field(ui, (node.id, "writer-width"), &mut dimensions[0]).then(|| dimensions[0] = dimensions[0].clamp(1, 32768)).is_some();
                         ui.label("×");
                         changed |= Self::number_field(ui, (node.id, "writer-height"), &mut dimensions[1]).then(|| dimensions[1] = dimensions[1].clamp(1, 32768)).is_some();
-                    } else {
-                        ui.weak("From input raster info");
-                    }
-                });
+                    });
+                }
                 ui.horizontal(|ui| {
                     ui.label("ROI rows");
                     changed |= Self::number_field(ui, (node.id, "roi-rows"), roi_rows).then(|| *roi_rows = (*roi_rows).clamp(1, 256)).is_some();
@@ -3259,7 +3299,7 @@ impl ComposeCraftApp {
                     }
                 });
                 if let Some(bundle) = primary_file.as_mut() {
-                    ui.weak(format!("Native: {} curves, {} Debris bindings", bundle.curves.len(), bundle.debris.len()));
+
                     for binding in &mut bundle.debris {
                         ui.horizontal(|ui| { ui.label(format!("Debris {} blend", binding.name)); changed |= Self::number_field(ui, (node.id, "db", binding.id.0), &mut binding.blend); });
                     }
@@ -3274,8 +3314,7 @@ impl ComposeCraftApp {
                         Err(error) => self.status = error,
                     }
                 }
-                if *curve_source == CurveSource::Input { ui.weak("Uses the live input curve. Edit input copy to modify its controls."); }
-                else {
+                if *curve_source != CurveSource::Input {
                     ui.horizontal(|ui| { ui.label("Curve name"); changed |= ui.text_edit_singleline(&mut curve.name).changed(); });
                     if Self::enum_dropdown(ui, (node.id, "curve-mode"), &mut curve.mode, &[("Polygon", CurveMode::Polygon), ("NURBS", CurveMode::Nurbs)]) { curve.native = None; changed = true; }
                     if ui.checkbox(&mut curve.closed, "Closed").changed() { curve.native = None; changed = true; }
@@ -3331,7 +3370,7 @@ impl ComposeCraftApp {
                                     if Self::number_field(ui, (node.id, "max-deviation-px"), &mut value) && value > 0.0 { *max_deviation_px = value; changed = true; }
                                 });
                             });
-                            ui.weak("Output pixels, independent of Viewer zoom. Colored NURBS only.");
+
                         });
                     }
                 }
@@ -3375,7 +3414,7 @@ impl ComposeCraftApp {
                             if ui.button("Export JSON").clicked() { match Self::save_polycurve_bundle(&block.file_path,&block.curve,block.file.as_ref(),block.stroke,block.stroke_width) { Ok(()) => self.status = format!("CurveFile saved: {}",block.file_path), Err(error) => self.status = format!("CurveFile: {error}") } }
                         });
                         if let Some(file) = block.file.as_mut() {
-                            ui.weak(format!("Native: {} curves, {} Debris bindings",file.curves.len(),file.debris.len()));
+
                             for binding in &mut file.debris { ui.horizontal(|ui| { ui.label(format!("{} blend",binding.name)); changed |= Self::number_field(ui,(node.id,"extra-debris",index,binding.id.0),&mut binding.blend); }); }
                         }
                         egui::CollapsingHeader::new("Vertices").id_salt((node.id,"extra-vertices",index)).show(ui, |ui| {
@@ -3425,14 +3464,14 @@ impl ComposeCraftApp {
                 changed |= Self::generator_properties(ui, node.id, options, false);
             }
             NodeOp::CurveRegion { rgba, feather, options } => {
-                ui.weak("Two closed contours: Outer → Inner. No stroke.");
+
                 ui.horizontal(|ui| { ui.label("Fill"); changed |= ui.color_edit_button_rgba_unmultiplied(rgba).changed(); });
                 ui.label("Feather (inner → outer)");
                 changed |= Self::spline_widget(ui, (node.id, "region-feather"), feather, 0.0, 1.0);
                 changed |= Self::generator_properties(ui, node.id, options, true);
             }
             NodeOp::SdfMeta { inputs, weights, radius, threshold, detail, options } => {
-                ui.weak("Pixar / RiBlobby · closed curves and their fill colors");
+
                 ui.horizontal(|ui| {
                     ui.label("Inputs");
                     let mut count = *inputs;
@@ -3441,7 +3480,7 @@ impl ComposeCraftApp {
                         if count != *inputs { *inputs = count; weights.resize(count, 1.0); changed = true; }
                     }
                 });
-                ui.weak("Reducing Inputs disconnects removed sockets; remaining connections keep their indices.");
+
                 ui.horizontal(|ui| { ui.label("Radius (px)"); if Self::number_field(ui, (node.id, "sdf-radius"), radius) { *radius = radius.clamp(0.01, 1e6); changed = true; } });
                 ui.horizontal(|ui| { ui.label("Threshold"); if Self::number_field(ui, (node.id, "sdf-threshold"), threshold) { *threshold = threshold.clamp(0.01, 16.0); changed = true; } });
                 ui.horizontal(|ui| { ui.label("Contour detail"); if Self::number_field(ui, (node.id, "sdf-detail"), detail) { *detail = (*detail).clamp(32, 256); changed = true; } });
@@ -3461,7 +3500,7 @@ impl ComposeCraftApp {
                     changed |= Self::number_field(ui, (node.id, "crop-width"), width);
                     changed |= Self::number_field(ui, (node.id, "crop-height"), height);
                 });
-                ui.weak("Crop is raster metadata: zero width or height means extend to the image edge. Viewer and Writer use the resulting bounds; intermediate pixels stay unchanged.");
+
             }
             NodeOp::Pan { zoom_origin, zoom, move_by, .. } => {
                 ui.horizontal(|ui| {
@@ -3530,7 +3569,7 @@ impl ComposeCraftApp {
                 changed |= Self::mask_controls(ui, node.id, mask_channel, mask_invert, 2);
             }
             NodeOp::ChannelShuffle { shuffle } => {
-                ui.label("ChannelShuffle — select RGBA channels or constants 0 and 1");
+
                 ui.horizontal(|ui| {
                     ui.label("Shuffle");
                     let mut typed = shuffle.clone();
@@ -3539,19 +3578,18 @@ impl ComposeCraftApp {
                         if !normalized.is_empty() && normalized.len() <= 4 && normalized.bytes().all(|c| matches!(c, b'R' | b'G' | b'B' | b'A' | b'0' | b'1')) { *shuffle = normalized; changed = true; }
                     }
                 });
-                ui.weak("Examples: A = one logical component (grayscale preview), AAA1, R00A, G001. Multiple symbols output RGBA.");
+
             }
             NodeOp::AlphaMult { mode } => {
                 changed |= Self::enum_dropdown(ui, (node.id, "alpha-mode"), mode, &[("Premultiply", composition_core::AlphaMultiplyMode::Premultiply), ("Unpremultiply", composition_core::AlphaMultiplyMode::Unpremultiply)]);
-                ui.weak("Operates directly on linear RGBA. Most upstream nodes already produce premultiplied pixels.");
+
             }
             NodeOp::Flip { horizontal, vertical } => {
                 changed |= ui.checkbox(horizontal, "Horizontal").changed();
                 changed |= ui.checkbox(vertical, "Vertical").changed();
             }
             NodeOp::FourPoints { corners, corner_names } => {
-                ui.label("4Points — map the input's four corners to new positions");
-                ui.weak("Coordinates are fractions of the canvas: 0 = left/top, 1 = right/bottom. Destination quadrilateral may extend outside the frame.");
+
                 for (i, label) in ["Top left", "Top right", "Bottom right", "Bottom left"].into_iter().enumerate() {
                     ui.horizontal(|ui| {
                         ui.label(label);
@@ -3563,10 +3601,10 @@ impl ComposeCraftApp {
                         changed |= ui.text_edit_singleline(&mut corner_names[i]).on_hover_text("Optional Point channel (pixel coordinates). Empty/missing = use the manual position.").changed();
                     });
                 }
-                ui.weak("Handles show the manual/fallback corners. Named Point inputs override them only when present.");
+
             }
             NodeOp::Symmetry { mode, center, center_name, axis, axis_name, sides, sway, source_left } => {
-                ui.label("Symmetry — mirror or radial copies of a sector");
+
                 changed |= Self::enum_dropdown(ui, (node.id, "symmetry-mode"), mode, &[("Mirror", composition_core::SymmetryMode::Mirror), ("Central", composition_core::SymmetryMode::Central)]);
                 for (label, point, name) in [("Center", center, center_name), ("Axis point", axis, axis_name)] {
                     ui.horizontal(|ui| {
@@ -3583,12 +3621,11 @@ impl ComposeCraftApp {
                 if *mode == composition_core::SymmetryMode::Central {
                     changed |= ui.add(egui::Slider::new(sides, 2..=128).text("Sides")).changed();
                     if *sides % 2 == 0 { changed |= ui.checkbox(sway, "Sway — alternate reflected sectors").changed(); }
-                    else { ui.weak("Sway is available only for an even number of sides."); }
                 }
-                ui.weak("Center/axis manual values are normalized. Named Point inputs use pixel coordinates; if absent, the on-screen manual values apply.");
+
             }
             NodeOp::Line { first, first_name, second, second_name, segments, width, rgba, operation, cap, opacity } => {
-                ui.label("Line — draw onto the incoming raster");
+
                 for (label, point, name) in [("First", first, first_name), ("Second", second, second_name)] {
                     ui.horizontal(|ui| {
                         ui.label(label);
@@ -3609,28 +3646,28 @@ impl ComposeCraftApp {
                 ui.horizontal(|ui| { ui.label("Color"); changed |= ui.color_edit_button_rgba_unmultiplied(rgba).changed(); });
                 changed |= Self::enum_dropdown(ui, (node.id, "line-blend"), operation, &[("Over", MergeOperation::Over), ("On Top", MergeOperation::OnTop), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference)]);
                 ui.horizontal(|ui| { ui.label("Cap"); changed |= Self::enum_dropdown(ui, (node.id, "line-cap"), cap, &[("Butt", composition_core::StrokeCap::Butt), ("Round", composition_core::StrokeCap::Round), ("Square", composition_core::StrokeCap::Square)]); });
-                ui.weak("Cap applies to exposed ends of enabled line sections.");
+
                 ui.collapsing("Width Opacity", |ui| {
-                    ui.weak("Opacity across the line width: 0 = left edge, 1 = right edge. Drag points; double-click to add or right-click to remove.");
+
                     changed |= Self::spline_widget(ui, (node.id, "line-width-opacity"), opacity, 0.0, 1.0);
                 });
-                ui.weak("Line handles use pixel coordinates. Missing or empty Point names always use these manual values.");
+
             }
             NodeOp::RasterMix { mix, mask_channel, mask_invert } => {
-                ui.label("RasterMix — interpolate raster A and B, including alpha");
+
                 changed |= Self::scalar_parameter_row(ui, node.id, "Mix", mix, 0.0, 1.0, false);
-                ui.weak("0 = A, 1 = B. Connected Mask multiplies the Mix amount.");
+
                 changed |= Self::mask_controls(ui, node.id, mask_channel, mask_invert, 3);
             }
             NodeOp::ChannelMath { modes, mask_channel, mask_invert } => {
-                ui.label("Per-channel math (straight linear RGBA)");
+
                 for (index, label) in ["R", "G", "B", "A"].into_iter().enumerate() {
                     ui.horizontal(|ui| {
                         ui.label(label);
                         changed |= Self::enum_dropdown(ui, (node.id, "channel-math", index), &mut modes[index], &[("A", ChannelMathMode::A), ("B", ChannelMathMode::B), ("A+B", ChannelMathMode::Add), ("A*B", ChannelMathMode::Multiply)]);
                     });
                 }
-                ui.label("Mask: 0 keeps A, 1 applies channel operations");
+
                 changed |= Self::mask_controls(ui, node.id, mask_channel, mask_invert, 3);
             }
             NodeOp::Merge { operation: mode, mix, format_source, swap } => {
@@ -3639,11 +3676,6 @@ impl ComposeCraftApp {
                     ui.label("Operation");
                     changed |= Self::enum_dropdown(ui, (node.id, "merge-op"), mode, &[("Over", MergeOperation::Over), ("On Top", MergeOperation::OnTop), ("Transient", MergeOperation::Transient), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference)]);
                 });
-                if *mode == MergeOperation::OnTop {
-                    ui.weak("On Top: B over A, clipped by A alpha. Mix 0 = A; Mix 1 = B over A.");
-                } else if *mode == MergeOperation::Transient {
-                    ui.weak("Transient: pass all channels from A unchanged; evaluate B for side effects, then discard it.");
-                }
                 ui.add_enabled_ui(*mode != MergeOperation::Transient, |ui| { ui.horizontal(|ui| {
                     ui.label("Output Format From");
                     let choices = if *mode == MergeOperation::OnTop {
@@ -3657,14 +3689,13 @@ impl ComposeCraftApp {
             }
             NodeOp::Viewer | NodeOp::Output => {
                 if matches!(&node.op, NodeOp::Viewer) {
-                    let event = self.bind_node_timeline(node.id);
-                    ui.weak(format!("{} = {} · revision {}", timeline_channel::FRAME_CHANNEL, event.frame, event.revision));
+                    self.bind_node_timeline(node.id);
                 }
                 if ui.button("Show in Viewer").clicked() { self.viewer_node = Some(node.id); self.dirty = true; }
             }
-            NodeOp::ImageInput => { ui.label("External input supplied by an application host."); }
+            NodeOp::ImageInput => {}
             NodeOp::DataFilter { excluded } => {
-                ui.label("DataFilter — inspect and selectively pass named channels");
+
                 // The AniCraft FX host may publish new named points while the
                 // timeline frame stays unchanged. Invalidate the channel list
                 // on a new host snapshot as well as on graph edits.
@@ -3707,20 +3738,20 @@ impl ComposeCraftApp {
                         }
                     }
                     Some(Err(error)) => { ui.weak(format!("Input inspection unavailable: {error}")); }
-                    None => { ui.weak("Connect an input to list named channels and their types."); }
+                    None => {}
                 }
-                ui.weak("Filtering is by channel name; all other data passes through unchanged.");
+
             }
             NodeOp::DataMerge { inputs } => {
-                ui.label("DataMerge — merge channel packets; later inputs take precedence");
+
                 ui.horizontal(|ui| {
                     ui.label("Input count");
                     if Self::number_field(ui, (node.id, "data-merge-count"), inputs) { *inputs = (*inputs).clamp(2, 32); changed = true; }
                 });
-                ui.weak("Input order: 1 → N. For same channel name/type, the highest input wins.");
+
             }
             NodeOp::Point { points } => {
-                ui.label("Point — add or update named points with RGBA");
+
                 let mut remove = None;
                 for (index, point) in points.iter_mut().enumerate() {
                     egui::CollapsingHeader::new(format!("{} ({})", point.name, index + 1)).id_salt((node.id, "point", index)).default_open(true).show(ui, |ui| {
@@ -3743,13 +3774,13 @@ impl ComposeCraftApp {
                 }
             }
             NodeOp::ParticleEmit { source, source_name, system_name, rate, seed, speed, direction, spread, lifetime, size, acceleration, color, transform, region, density } => {
-                ui.label("Particle Emit — append particles or create a new system");
+
                 ui.horizontal(|ui| { ui.label("New system name"); changed |= ui.text_edit_singleline(system_name).changed(); });
-                ui.weak("Used only when no incoming ParticleSystem exists; blank uses this node's name.");
+
                 changed |= Self::enum_dropdown(ui, (node.id, "particle-source"), source, &[("Point", ParticleEmitterSource::Point), ("Curve normal", ParticleEmitterSource::Curve), ("Raster region", ParticleEmitterSource::Raster)]);
                 if *source != ParticleEmitterSource::Raster {
                     ui.horizontal(|ui| { ui.label("Source name"); changed |= ui.text_edit_singleline(source_name).changed(); });
-                    ui.weak("Empty selects the first compatible source. Point channels may be named points.name; curves may come from native.curves.");
+
                 } else {
                     changed |= Self::enum_dropdown(ui, (node.id, "particle-density"), density, &[("Alpha", ParticleDensity::Alpha), ("Luminance", ParticleDensity::Luminance)]);
                     ui.horizontal(|ui| {
@@ -3789,11 +3820,10 @@ impl ComposeCraftApp {
                         });
                     }
                 });
-                ui.weak("Input 1: particles from Pull or a packet with geometry. Input 2 (optional): Point / Curve / Raster source. The emitter preserves incoming particles; Push/Pull only cache and forward packets.");
-                ui.weak("Large particle batches are generated and integrated across CPU threads; the renderer uses independent parallel raster stripes.");
+
             }
             NodeOp::ParticleSimulate { time_step, substeps, acceleration } => {
-                ui.label("Particle Simulate — velocity and position integration");
+
                 changed |= Self::scalar_parameter_row(ui, node.id, "Time step (frames)", time_step, 0.0, 1000.0, false);
                 ui.horizontal(|ui| {
                     ui.label("Substeps");
@@ -3804,10 +3834,10 @@ impl ComposeCraftApp {
                     changed |= Self::number_field(ui, (node.id, "particle-force-x"), &mut acceleration[0]);
                     changed |= Self::number_field(ui, (node.id, "particle-force-y"), &mut acceleration[1]);
                 });
-                ui.weak("Integrates local positions and velocities; removes particles at their lifetime. No FPS conversion.");
+
             }
-            NodeOp::ParticleRender { mode, size_scale, velocity_scale, circle_falloff, streak_falloff, operation, apply_to_input, fallback_width, fallback_height, .. } => {
-                ui.label("Particle Render — CPU linear premultiplied RGBA");
+            NodeOp::ParticleRender { mode, size_scale, velocity_scale, circle_falloff, streak_falloff, streak_center, operation, apply_to_input, fallback_width, fallback_height, .. } => {
+
                 changed |= ui.checkbox(apply_to_input, "Apply to input").changed();
                 ui.horizontal(|ui| {
                     ui.label("Fallback size");
@@ -3823,17 +3853,18 @@ impl ComposeCraftApp {
                 changed |= Self::scalar_parameter_row(ui, node.id, "Velocity stroke scale", velocity_scale, 0.0, 1000.0, false);
                 if *mode == ParticleRenderMode::Circles {
                     changed |= Self::scalar_parameter_row(ui, node.id, "Circle falloff", circle_falloff, 0.0, 1.0, false);
-                    ui.weak("0 = solid disc; 1 = linear alpha falloff from center to circumference.");
+
                 }
                 if *mode == ParticleRenderMode::Streaks {
                     if *streak_falloff > 1.0 { *streak_falloff = 1.0; changed = true; }
+                    changed |= Self::scalar_parameter_row(ui, node.id, "Stroke center position", streak_center, 0.0, 1.0, false);
                     changed |= Self::scalar_parameter_row(ui, node.id, "Stroke falloff", streak_falloff, 0.0, 1.0, false);
-                    ui.weak("0 = linear fade from the particle center to both ends; 1 = no fade. Size scale controls stroke width; velocity stroke scale controls total length.");
+
                 }
-                ui.weak("Source: particles from the first input. With Apply to input enabled, compositing uses the optional second raster or the first input raster. If neither input contains a raster, the output is transparent at Fallback size (also when Apply to input is enabled). Particle attributes remain editable downstream.");
+
             }
             NodeOp::Push { max_frames, fallback_frame } => {
-                ui.label("Push — frame-indexed packet cache (RAM only)");
+
                 ui.horizontal(|ui| {
                     ui.label("Max frames");
                     if Self::number_field(ui, (node.id, "push-frames"), max_frames) { *max_frames = (*max_frames).clamp(1, 512); changed = true; }
@@ -3848,11 +3879,10 @@ impl ComposeCraftApp {
                         changed |= Self::number_field(ui, (node.id, "push-fallback-frame"), frame);
                     }
                 });
-                ui.weak("Source: saved under current frame and passed through. Fallback: used if Source is disconnected or the forced frame is requested. Cache is not saved to the project.");
-                ui.weak("Pull uses the Push node NAME, not its numeric node ID. Duplicate Push names are ambiguous.");
+
             }
             NodeOp::Pull { source, offset } => {
-                ui.label("Pull — read a named Push buffer at frame minus offset");
+
                 let names: Vec<_> = self.snapshot().nodes().iter().filter(|candidate| matches!(candidate.op, NodeOp::Push { .. })).map(|candidate| candidate.name.clone()).collect();
                 ui.horizontal(|ui| {
                     ui.label("Push name");
@@ -3865,32 +3895,26 @@ impl ComposeCraftApp {
                     ui.label("Frames back");
                     if Self::number_field(ui, (node.id, "pull-offset"), offset) { *offset = (*offset).min(1_000_000); changed = true; }
                 });
-                ui.weak("Reads an already cached frame without evaluating Source. A missing frame uses that Push's Fallback input, or transparent raster when disconnected.");
+
             }
             NodeOp::CurveSelect { excluded } => {
-                ui.label("CurveSelect — filter the incoming native curves by name");
+
                 let names = self.incoming_native_curve_names(node.inputs.first().copied().flatten());
                 changed |= Self::curve_selection_editor(ui, node.id, &names, excluded);
-                ui.weak("Connect ExternalSource / Curves or another CurveSelect to Source. Only checked curves continue.");
+
             }
             NodeOp::ExternalSource { excluded } => {
-                ui.label("ExternalSource — application host");
+
                 let names = self.available_native_curve_names();
                 changed |= Self::curve_selection_editor(ui, node.id, &names, excluded);
-                ui.weak("Output 1: Raster + Curves (combined packet)");
-                ui.weak("Output 2: Raster only");
-                ui.weak("Output 3: Curves only (authored Craft NURBS)");
-                ui.weak("Frame-scoped data. Geometry is not baked into pixels.");
+
             }
-            NodeOp::Placeholder { inputs, outputs } => {
+            NodeOp::Placeholder { .. } => {
                 ui.colored_label(Color32::from_rgb(210, 115, 115), "Reference target is missing. Output is opaque black.");
-                ui.label(format!("Inputs: {inputs}; outputs: {outputs}"));
+
             }
-            NodeOp::Ofx { plugin_identifier, plugin_path, inputs, input_names, parameter_layout, parameters, controls_description } => {
-                ui.label(format!("Plugin: {plugin_identifier}"));
-                ui.label(format!("Source: {plugin_path}"));
-                ui.label(format!("Declared inputs: {inputs}"));
-                ui.label("CPU RGBA float image effect");
+            NodeOp::Ofx { plugin_identifier, plugin_path, input_names, parameter_layout, parameters, controls_description, .. } => {
+
                 let description_id = ui.make_persistent_id(("ofx-controls-description", node.id));
                 let mut draft = ui.ctx().data_mut(|data| data.get_temp::<String>(description_id)).unwrap_or_else(|| controls_description.clone());
                 if ui.button("Load Controls").clicked() {
@@ -3954,12 +3978,12 @@ impl ComposeCraftApp {
                 ui.horizontal(|ui| { ui.label("Inputs"); ui.add(egui::DragValue::new(&mut next_inputs).range(0..=64)); });
                 ui.horizontal(|ui| { ui.label("Outputs"); ui.add(egui::DragValue::new(&mut next_outputs).range(1..=64)); });
                 if next_inputs != *inputs || next_outputs != *outputs { resize_container = Some((next_inputs, next_outputs)); }
-                ui.weak("Double-click to edit internal graph. Contents are stored as JSON in this node.");
+
                 if ui.button("Open Container").clicked() { self.enter_container(node.id); }
             }
-            NodeOp::ContainerInput { index } => { ui.label(format!("Container input {}", *index + 1)); }
-            NodeOp::ContainerOutput { index } => { ui.label(format!("Container output {}", *index + 1)); }
-            NodeOp::Invert | NodeOp::Over => { ui.label("No adjustable parameters."); }
+            NodeOp::ContainerInput { .. } => {}
+            NodeOp::ContainerOutput { .. } => {}
+            NodeOp::Invert | NodeOp::Over => {}
         }
         if let Some((inputs, outputs)) = resize_container {
             self.command("graph.container.resize", json!({"id":node.id,"inputs":inputs,"outputs":outputs}));
@@ -4038,7 +4062,7 @@ impl ComposeCraftApp {
                     });
                 }
             }
-            ui.weak("Bindings: Node.parameter, $context, component list (a.x, b.y), or node name (x/y/z/w; red/green/blue/alpha or r/g/b/a). Right-click to copy/paste.");
+
         });
         if !node.inputs.is_empty() {
             ui.separator();
@@ -5371,7 +5395,7 @@ impl ComposeCraftApp {
         let mut add = if response.double_clicked() { response.interact_pointer_pos().map(unpos) } else { None };
         ui.horizontal(|ui| {
             if ui.button("+ Point").clicked() { if let Some(pair) = profile.points.windows(2).max_by(|a,b| (a[1][0]-a[0][0]).total_cmp(&(b[1][0]-b[0][0]))) { let x = (pair[0][0]+pair[1][0])*0.5; add = Some([x,profile.at(x)]); } }
-            ui.weak("Drag · right click to remove");
+
         });
         if let Some(p) = add { if profile.points.len() < 128 && p[0] > 0.00001 && p[0] < 0.99999 && profile.points.iter().all(|v| (v[0]-p[0]).abs() >= 0.00001) { let i=profile.points.partition_point(|v| v[0] < p[0]); profile.points.insert(i,p); changed = true; } }
         changed
@@ -5382,7 +5406,7 @@ impl ComposeCraftApp {
         let mut op = node.op;
         let NodeOp::PolyCurve { curve, curve_source, extra_curves, .. } = &mut op else { return; };
         let active = self.active_polycurve.get(&id).copied().unwrap_or(0).min(extra_curves.len());
-        if active == 0 && *curve_source == CurveSource::Input { ui.weak("Edit input copy to tune the incoming curve."); return; }
+        if active == 0 && *curve_source == CurveSource::Input { return; }
         let curve = if active == 0 { curve } else { &mut extra_curves[active - 1].curve };
         let Some(style) = &mut curve.colored else { return; };
         let domains = [("Parameter", Domain::Parameter),("Arc length",Domain::Length)];
@@ -5503,14 +5527,14 @@ impl ComposeCraftApp {
                 changed = true;
             }
         });
-        ui.small("Spatial order: Zoom → Rotate → Offset. Rotation is about (0,0); offset uses field units before Frequency.");
+
         ui.add_enabled_ui(fractal, |ui| {
             changed |= Self::scalar_parameter_row(ui, id, "Lacunarity", &mut settings.lacunarity, 1.0, 4.0, true);
             changed |= Self::scalar_parameter_row(ui, id, "Gain", &mut settings.gain, 0.0, 0.99, false);
         });
         changed |= Self::scalar_parameter_row(ui, id, "Pixel Scale", &mut settings.pixel_scale, 0.01, 4.0, true);
         changed |= Self::scalar_parameter_row(ui, id, "Time (frames)", &mut settings.time, -64.0, 64.0, false);
-        ui.weak("Time defaults to the graph's $time binding (frames, not seconds); geometric presets may be static.");
+
         let mut periodic = settings.period.is_some();
         if ui.checkbox(&mut periodic, "Periodic X/Y").changed() {
             settings.period = periodic.then_some([256.0, 256.0]);
@@ -5523,7 +5547,7 @@ impl ComposeCraftApp {
                 ui.label("Y");
                 if Self::number_field(ui, (id, "period-y"), &mut period[1]) { period[1] = period[1].clamp(0.000001, 1000000.0); changed = true; }
             });
-            ui.small("Period is in field coordinates, after Pixel Scale.");
+
         }
         ui.horizontal(|ui| {
             ui.label("Output Size");
@@ -6872,8 +6896,14 @@ impl ComposeCraftApp {
                                 ui.set_min_width((card_width - 8.0).max(110.0));
                                 ui.horizontal(|ui| {
                                     let mut name = node.name.clone();
-                                    if ui.add(egui::TextEdit::singleline(&mut name).desired_width((ui.available_width() - 40.0).max(55.0))).changed() {
+                                    if ui.add(egui::TextEdit::singleline(&mut name).desired_width((ui.available_width() - 62.0).max(55.0))).changed() {
                                         self.command("graph.rename", json!({ "id": id, "name": name }));
+                                    }
+                                    if self.icon_assets.button(ui, "center-focus", 14.0).on_hover_text("Center this node in Node Graph").clicked() {
+                                        let previous = self.selected;
+                                        self.selected = Some(id);
+                                        self.center_selected_node();
+                                        self.selected = previous;
                                     }
                                     let pinned = self.pinned_inspectors.contains(&id);
                                     let pin_icon = if pinned { "pin-fill" } else { "pin" };
@@ -7532,7 +7562,6 @@ mod graph_ui_tests {
         assert_eq!(ComposeCraftApp::merge_operation_label(MergeOperation::OnTop), "On Top");
     }
 
-
     #[test]
     fn remote_output_border_excludes_unconnected_crop_and_follows_merge_format_source() {
         let mut graph = Graph::new();
@@ -7921,7 +7950,6 @@ mod point_control_r114_tests {
         assert_eq!(ComposeCraftApp::selected_spatial_source(&graph, Some(line)), Some(line));
         assert_eq!(ComposeCraftApp::selected_spatial_source(&graph, Some(viewer)), None);
     }
-
 
 }
 

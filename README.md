@@ -1,3 +1,7 @@
+**CC-R150 source candidate (2026-12-11):** Removes non-operational explanations from node Controls panels and shared parameter editors; moves usage notes to Node Info. Keeps editable parameters, error messages and Bindings controls, and moves the Center Node button into each property card header. No Craft Compositor core changes required. [Details](docs/progress/2026-12-11-cc-r150-compact-node-controls.md). Windows build remains pending.
+
+**CC-R149 source candidate (2026-12-11):** Restores the velocity stroke center-position control (0–1) and documents asymmetric falloff toward both ends; requires CORE-R77. [Details](docs/progress/2026-12-11-cc-r149-velocity-stroke-center.md). Windows build remains pending.
+
 **CC-R148 source candidate (2026-12-11):** Node inspector defaults collapsed Bindings, keeps pinned nodes at top, uses degrees for Particle Emit; PolyCurve no longer crops by input. Velocity strokes use a centered, antialiased, width-controlled renderer in CORE-R76; Escape cancels pending wires and clicking the Timeline frame number stops playback. [Revision notes](docs/progress/2026-12-11-cc-r148-node-inspector-and-particle-controls.md). Rust/Windows verification pending.
 
 ## CC-R145 — 2026-12-10 — Diagnostics dock layout and AniCraft geometry inspection

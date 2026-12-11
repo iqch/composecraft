@@ -2669,6 +2669,16 @@ impl ComposeCraftApp {
         changed
     }
 
+    fn angle_parameter_row(ui: &mut egui::Ui, node: NodeId, label: &str, radians: &mut f32, low: f32, high: f32) -> bool {
+        let mut degrees = radians.to_degrees();
+        if Self::scalar_parameter_row(ui, node, label, &mut degrees, low, high, false) {
+            let degrees = degrees.clamp(low, high);
+            *radians = degrees.to_radians();
+            return true;
+        }
+        false
+    }
+
     fn scalar_parameter_row(ui: &mut egui::Ui, node: NodeId, label: &str, value: &mut f32, low: f32, high: f32, positive: bool) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -3119,7 +3129,7 @@ impl ComposeCraftApp {
                 changed |= Self::enum_dropdown(ui, (node.id, "shape-mode"), mode, &[("Box", composition_core::ShapeMode::Box), ("Circle", composition_core::ShapeMode::Circle)]);
                 ui.horizontal(|ui| { ui.label("Color"); changed |= ui.color_edit_button_rgba_unmultiplied(rgba).changed(); });
                 for (index, point) in [corner_one, corner_two].into_iter().enumerate() { ui.horizontal(|ui| { ui.label("Corner"); for (axis, value) in point.iter_mut().enumerate() { changed |= Self::number_field(ui, (node.id, "shape-corner", index, axis), value); } }); }
-                changed |= Self::generator_properties(ui, node.id, options);
+                changed |= Self::generator_properties(ui, node.id, options, true);
             }
             NodeOp::Ramp { mode, gradient, options } => {
                 if Self::enum_dropdown(ui, (node.id, "ramp-mode"), mode, &[("Linear", composition_core::RampMode::Linear), ("Radial", composition_core::RampMode::Radial), ("Conical", composition_core::RampMode::Conical), ("Heightmap", composition_core::RampMode::Heightmap)]) {
@@ -3180,7 +3190,7 @@ impl ComposeCraftApp {
                     });
                     changed = true;
                 }
-                changed |= Self::generator_properties(ui, node.id, options);
+                changed |= Self::generator_properties(ui, node.id, options, true);
             }
             NodeOp::PolyCurve { curve, curve_source, extra_curves, primary_enabled, primary_file_path, primary_file, primary_blend, fill_enabled, stroke_enabled, fill, stroke, stroke_width, join, cap, adaptive_sampling, max_segment_length_px, max_deviation_px, options } => {
                 ui.separator();
@@ -3412,14 +3422,14 @@ impl ComposeCraftApp {
                         _ => {},
                     }
                 }
-                changed |= Self::generator_properties(ui, node.id, options);
+                changed |= Self::generator_properties(ui, node.id, options, false);
             }
             NodeOp::CurveRegion { rgba, feather, options } => {
                 ui.weak("Two closed contours: Outer → Inner. No stroke.");
                 ui.horizontal(|ui| { ui.label("Fill"); changed |= ui.color_edit_button_rgba_unmultiplied(rgba).changed(); });
                 ui.label("Feather (inner → outer)");
                 changed |= Self::spline_widget(ui, (node.id, "region-feather"), feather, 0.0, 1.0);
-                changed |= Self::generator_properties(ui, node.id, options);
+                changed |= Self::generator_properties(ui, node.id, options, true);
             }
             NodeOp::SdfMeta { inputs, weights, radius, threshold, detail, options } => {
                 ui.weak("Pixar / RiBlobby · closed curves and their fill colors");
@@ -3761,9 +3771,11 @@ impl ComposeCraftApp {
                     ui.label("Seed");
                     changed |= Self::number_field(ui, (node.id, "particle-seed"), seed);
                 });
-                for (label, value, min, max) in [("Speed (px/frame)", speed, -10000.0, 10000.0), ("Direction (rad)", direction, -1000.0, 1000.0), ("Spread (rad)", spread, 0.0, std::f32::consts::TAU), ("Lifetime (frames)", lifetime, 0.001, 100000.0), ("Size (px)", size, 0.0, 10000.0)] {
-                    changed |= Self::scalar_parameter_row(ui, node.id, label, value, min, max, false);
-                }
+                changed |= Self::scalar_parameter_row(ui, node.id, "Speed (px/frame)", speed, -10000.0, 10000.0, false);
+                changed |= Self::angle_parameter_row(ui, node.id, "Direction (deg)", direction, -360.0, 360.0);
+                changed |= Self::angle_parameter_row(ui, node.id, "Spread (deg)", spread, 0.0, 360.0);
+                changed |= Self::scalar_parameter_row(ui, node.id, "Lifetime (frames)", lifetime, 0.001, 100000.0, false);
+                changed |= Self::scalar_parameter_row(ui, node.id, "Size (px)", size, 0.0, 10000.0, false);
                 ui.horizontal(|ui| {
                     ui.label("Acceleration X/Y");
                     changed |= Self::number_field(ui, (node.id, "particle-ax"), &mut acceleration[0]);
@@ -3794,7 +3806,7 @@ impl ComposeCraftApp {
                 });
                 ui.weak("Integrates local positions and velocities; removes particles at their lifetime. No FPS conversion.");
             }
-            NodeOp::ParticleRender { mode, size_scale, velocity_scale, circle_falloff, streak_falloff, streak_center, operation, apply_to_input, fallback_width, fallback_height } => {
+            NodeOp::ParticleRender { mode, size_scale, velocity_scale, circle_falloff, streak_falloff, operation, apply_to_input, fallback_width, fallback_height, .. } => {
                 ui.label("Particle Render — CPU linear premultiplied RGBA");
                 changed |= ui.checkbox(apply_to_input, "Apply to input").changed();
                 ui.horizontal(|ui| {
@@ -3814,9 +3826,9 @@ impl ComposeCraftApp {
                     ui.weak("0 = solid disc; 1 = linear alpha falloff from center to circumference.");
                 }
                 if *mode == ParticleRenderMode::Streaks {
-                    changed |= Self::scalar_parameter_row(ui, node.id, "Streak falloff power", streak_falloff, 0.0, 16.0, false);
-                    changed |= Self::scalar_parameter_row(ui, node.id, "Streak peak position", streak_center, 0.0, 1.0, false);
-                    ui.weak("Peak is measured from tail (0) to current particle position (1). Default 0.75. Power 0 disables falloff.");
+                    if *streak_falloff > 1.0 { *streak_falloff = 1.0; changed = true; }
+                    changed |= Self::scalar_parameter_row(ui, node.id, "Stroke falloff", streak_falloff, 0.0, 1.0, false);
+                    ui.weak("0 = linear fade from the particle center to both ends; 1 = no fade. Size scale controls stroke width; velocity stroke scale controls total length.");
                 }
                 ui.weak("Source: particles from the first input. With Apply to input enabled, compositing uses the optional second raster or the first input raster. If neither input contains a raster, the output is transparent at Fallback size (also when Apply to input is enabled). Particle attributes remain editable downstream.");
             }
@@ -3962,7 +3974,7 @@ impl ComposeCraftApp {
         let clipboard_id = egui::Id::unique("parameter-clipboard");
         let clipboard = ui.ctx().data_mut(|data| data.get_temp::<(String, Value, String)>(clipboard_id));
         let scope = self.container_scope_key();
-        egui::CollapsingHeader::new("Bindings").id_salt((node.id,"bindings")).default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new("Bindings").id_salt((node.id,"bindings")).default_open(false).show(ui, |ui| {
             let mut parameters = node.parameter_values_at(frame);
             if let NodeOp::AnimCurve { splines, .. } = &node.op { for spline in splines { parameters.insert(spline.name.clone(), json!(0.0)); } }
             let mut groups: std::collections::BTreeMap<usize, Vec<(String, Value)>> = std::collections::BTreeMap::new();
@@ -5167,7 +5179,12 @@ impl ComposeCraftApp {
                 self.last_playback_step = Instant::now();
             }
             let mut current_frame = self.timeline_channel.frame();
-            if ui.add(egui::DragValue::new(&mut current_frame).range(first..=last).speed(1.0)).changed() { self.set_timeline_frame(current_frame); }
+            let frame_control = ui.add(egui::DragValue::new(&mut current_frame).range(first..=last).speed(1.0));
+            if self.playing && (frame_control.clicked() || frame_control.drag_started() || (frame_control.hovered() && ui.ctx().input(|input| input.pointer.primary_pressed()))) {
+                self.playing = false;
+                self.viewer_space_held = false;
+            }
+            if frame_control.changed() { self.set_timeline_frame(current_frame); }
             if self.icon_assets.button(ui, "play", 14.0).on_hover_text(if self.playing && self.play_direction > 0 { "Stop playback" } else { "Play forwards" }).clicked() {
                 if self.playing && self.play_direction > 0 { self.playing = false; } else { self.playing = true; self.viewer_aborted = None; self.play_direction = 1; }
                 self.last_playback_step = Instant::now();
@@ -5415,8 +5432,8 @@ impl ComposeCraftApp {
         Ok(())
     }
 
-    fn generator_properties(ui: &mut egui::Ui, id: NodeId, options: &mut composition_core::GeneratorOptions) -> bool {
-        let mut changed = ui.checkbox(&mut options.use_crop, "Use input Crop").changed();
+    fn generator_properties(ui: &mut egui::Ui, id: NodeId, options: &mut composition_core::GeneratorOptions, show_input_crop: bool) -> bool {
+        let mut changed = if show_input_crop { ui.checkbox(&mut options.use_crop, "Use input Crop").changed() } else { false };
         changed |= ui.checkbox(&mut options.apply, "Apply to input").changed();
         if options.apply { changed |= Self::enum_dropdown(ui, (id, "generator-merge"), &mut options.operation, &[("Over", MergeOperation::Over), ("On Top", MergeOperation::OnTop), ("Behind", MergeOperation::Behind), ("Plus", MergeOperation::Plus), ("Multiply", MergeOperation::Multiply), ("Screen", MergeOperation::Screen), ("Difference", MergeOperation::Difference)]); }
         ui.horizontal(|ui| { ui.label("Fallback size"); changed |= Self::number_field(ui, (id, "gen-width"), &mut options.width).then(|| options.width = options.width.clamp(1, 32768)).is_some(); changed |= Self::number_field(ui, (id, "gen-height"), &mut options.height).then(|| options.height = options.height.clamp(1, 32768)).is_some(); });
@@ -6167,6 +6184,13 @@ impl ComposeCraftApp {
     }
 
     fn draw_graph(&mut self, ui: &mut egui::Ui) {
+        if !ui.ctx().egui_wants_keyboard_input() && ui.ctx().input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.pending_source = None;
+            self.pending_input = None;
+            self.rewire_original = None;
+            self.wire_dragging = false;
+            self.moving_port = None;
+        }
         let graph = self.snapshot();
         let (rect, background_response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.graph_size = rect.size();
@@ -6798,13 +6822,16 @@ impl ComposeCraftApp {
         }
         if self.selected != self.previous_inspector_selection {
             if let Some(id) = self.selected.filter(|id| graph.node(*id).is_some()) {
-                self.inspector_blocks.retain(|candidate| *candidate != id);
-                self.inspector_blocks.insert(0, id);
+                if !self.pinned_inspectors.contains(&id) {
+                    self.inspector_blocks.retain(|candidate| *candidate != id);
+                    self.inspector_blocks.push(id);
+                }
                 self.inspector_activation.insert(id, Instant::now());
                 self.inspector_scroll_target = Some(id);
             }
             self.previous_inspector_selection = self.selected;
         }
+        self.inspector_blocks.sort_by_key(|id| !self.pinned_inspectors.contains(id));
     }
 
     fn properties_panel(&mut self, ui: &mut egui::Ui) {

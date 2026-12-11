@@ -1,3 +1,5 @@
+> **CC-R148:** Particle Emit displays angular parameters in degrees while storing radians in the graph for engine/JSON compatibility. In Particle Render, Velocity strokes use Size scale for stroke width and Velocity stroke scale for total length. Stroke falloff is 0–1 (0 fades linearly from the particle center to both ends, 1 has no longitudinal fade); the old peak-position control is hidden and its saved value ignored by the R76 rasterizer. Stroke antialiasing is computed from pixel-center coverage. The renderer requires the matching Craft Compositor CORE-R76 Git dependency.
+
 # ComposeCraft CC-R129 — Particle nodes
 
 From the node palette, choose **Other → Particle Emit**, **Particle Simulate** or **Particle Render**. These are real shared Craft-Compositor graph nodes, unlike the temporary editor-only Diagnostics tap. They are saved with the graph and are usable in embedded AniCraft FX graphs once both applications resolve a compatible craft-compositor `main` commit.

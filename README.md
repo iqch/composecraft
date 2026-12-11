@@ -1,3 +1,5 @@
+**CC-R148 source candidate (2026-12-11):** Node inspector defaults collapsed Bindings, keeps pinned nodes at top, uses degrees for Particle Emit; PolyCurve no longer crops by input. Velocity strokes use a centered, antialiased, width-controlled renderer in CORE-R76; Escape cancels pending wires and clicking the Timeline frame number stops playback. [Revision notes](docs/progress/2026-12-11-cc-r148-node-inspector-and-particle-controls.md). Rust/Windows verification pending.
+
 ## CC-R145 — 2026-12-10 — Diagnostics dock layout and AniCraft geometry inspection
 
 **CC-R147 source candidate:** File → Project Settings… sets FPS, frame range and project resolution; Particle Render exposes Circle and Velocity Strokes falloff controls. Requires CORE-R74. [Revision notes](docs/progress/2026-12-11-cc-r147-project-settings-particle-falloff.md). Windows build not yet verified.

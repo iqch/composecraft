@@ -427,6 +427,7 @@ struct ComposeCraftApp {
     loaded_layout_pending: bool,
     exit_authorized: bool,
     show_reference: bool,
+    project_settings_draft: Option<composecraft_runtime::ProjectSettings>,
     reference_path: String,
     reference_namespace: String,
     show_ofx: bool,
@@ -619,6 +620,7 @@ impl ComposeCraftApp {
             loaded_layout_pending: false,
             exit_authorized: false,
             show_reference: false,
+            project_settings_draft: None,
             reference_path: String::new(),
             reference_namespace: String::new(),
             show_ofx: false,
@@ -1119,6 +1121,34 @@ impl ComposeCraftApp {
                 if ui.button("Cancel").clicked() { self.pending_action = None; }
             });
         });
+    }
+
+    fn project_settings_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut draft) = self.project_settings_draft.clone() else { return; };
+        let mut open = true;
+        let mut apply = false;
+        let mut cancel = false;
+        egui::Window::new("Project Settings").open(&mut open).resizable(false).default_width(400.0).show(ctx, |ui| {
+            ui.horizontal(|ui| { ui.label("Resolution"); Self::number_field(ui, ("project-settings", "width"), &mut draft.width); ui.label("×"); Self::number_field(ui, ("project-settings", "height"), &mut draft.height); });
+            ui.horizontal(|ui| { ui.label("Frame range"); Self::number_field(ui, ("project-settings", "first"), &mut draft.first_frame); ui.label("to"); Self::number_field(ui, ("project-settings", "last"), &mut draft.last_frame); });
+            ui.horizontal(|ui| { ui.label("FPS"); Self::number_field(ui, ("project-settings", "fps"), &mut draft.frame_rate); });
+            ui.weak("These settings define the project canvas, playback speed and Timeline range. A Writer with Force resolution enabled overrides the project size for its own output.");
+            let validation = draft.validate();
+            if let Err(error) = &validation { ui.colored_label(Color32::LIGHT_RED, error); }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(validation.is_ok(), egui::Button::new("Apply")).clicked() { apply = true; }
+                if ui.button("Cancel").clicked() { cancel = true; }
+            });
+        });
+        if apply {
+            if self.command("project.configure", json!(draft)).is_some() {
+                let frame = self.timeline_channel.frame().clamp(draft.first_frame, draft.last_frame);
+                self.set_timeline_frame(frame);
+                self.viewer_failure_gate.clear();
+                self.dirty = true;
+                self.project_settings_draft = None;
+            } else { self.project_settings_draft = Some(draft); }
+        } else if !open || cancel { self.project_settings_draft = None; } else { self.project_settings_draft = Some(draft); }
     }
 
     fn reference_dialog(&mut self, ctx: &egui::Context) {
@@ -2296,6 +2326,7 @@ impl ComposeCraftApp {
                 if ui.button("Open Project...    Ctrl+O").clicked() { self.request_document_action(PendingAction::Open, ui.ctx()); ui.close(); }
                 if ui.button("Save Project      Ctrl+S").clicked() { self.save_project(false); ui.close(); }
                 if ui.button("Save Project As... Ctrl+Shift+S").clicked() { self.save_project(true); ui.close(); }
+                if ui.button("Project Settings...").clicked() { self.project_settings_draft = Some(self.controller.lock().expect("controller lock").settings().clone()); ui.close(); }
                 if !self.recent_projects.is_empty() {
                     ui.menu_button("Recent Projects", |ui| {
                         for path in self.recent_projects.clone() {
@@ -3763,7 +3794,7 @@ impl ComposeCraftApp {
                 });
                 ui.weak("Integrates local positions and velocities; removes particles at their lifetime. No FPS conversion.");
             }
-            NodeOp::ParticleRender { mode, size_scale, velocity_scale, operation, apply_to_input, fallback_width, fallback_height } => {
+            NodeOp::ParticleRender { mode, size_scale, velocity_scale, circle_falloff, streak_falloff, streak_center, operation, apply_to_input, fallback_width, fallback_height } => {
                 ui.label("Particle Render — CPU linear premultiplied RGBA");
                 changed |= ui.checkbox(apply_to_input, "Apply to input").changed();
                 ui.horizontal(|ui| {
@@ -3778,6 +3809,15 @@ impl ComposeCraftApp {
                 });
                 changed |= Self::scalar_parameter_row(ui, node.id, "Size scale", size_scale, 0.0, 1000.0, false);
                 changed |= Self::scalar_parameter_row(ui, node.id, "Velocity stroke scale", velocity_scale, 0.0, 1000.0, false);
+                if *mode == ParticleRenderMode::Circles {
+                    changed |= Self::scalar_parameter_row(ui, node.id, "Circle falloff", circle_falloff, 0.0, 1.0, false);
+                    ui.weak("0 = solid disc; 1 = linear alpha falloff from center to circumference.");
+                }
+                if *mode == ParticleRenderMode::Streaks {
+                    changed |= Self::scalar_parameter_row(ui, node.id, "Streak falloff power", streak_falloff, 0.0, 16.0, false);
+                    changed |= Self::scalar_parameter_row(ui, node.id, "Streak peak position", streak_center, 0.0, 1.0, false);
+                    ui.weak("Peak is measured from tail (0) to current particle position (1). Default 0.75. Power 0 disables falloff.");
+                }
                 ui.weak("Source: particles from the first input. With Apply to input enabled, compositing uses the optional second raster or the first input raster. If neither input contains a raster, the output is transparent at Fallback size (also when Apply to input is enabled). Particle attributes remain editable downstream.");
             }
             NodeOp::Push { max_frames, fallback_frame } => {
@@ -5495,7 +5535,7 @@ impl ComposeCraftApp {
             "particle_render" => serde_json::to_value(NodeOp::particle_render_default()).expect("Particle render defaults"),
             "push" => serde_json::to_value(NodeOp::push_default()).expect("Push defaults"),
             "pull" => serde_json::to_value(NodeOp::pull_default()).expect("Pull defaults"),
-            "write" => json!({"kind":"write","filename":"render.####.png","first_frame":settings.first_frame,"last_frame":settings.last_frame,"frame_increment":1,"format":composition_core::RasterFormat::rgba32f(Some([1920, 1080])),"force_resolution":true,"roi_rows":16,"delay":0}),
+            "write" => json!({"kind":"write","filename":"render.####.png","first_frame":settings.first_frame,"last_frame":settings.last_frame,"frame_increment":1,"format":composition_core::RasterFormat::rgba32f(Some([settings.width, settings.height])),"force_resolution":true,"roi_rows":16,"delay":0}),
             "background" => json!({"kind":"background","rgba":[0.0,0.0,0.0,1.0],"width":1920,"height":1080}),
             "checkerboard" => json!({"kind":"checkerboard","color_a":[0.85,0.85,0.85,1.0],"color_b":[0.55,0.55,0.55,1.0],"cell_size":64.0,"width":1920,"height":1080}),
             "pattern" => serde_json::to_value(NodeOp::pattern_default()).expect("pattern defaults"),
@@ -7325,6 +7365,7 @@ impl eframe::App for ComposeCraftApp {
         self.node_find_dialog(&ctx);
         self.rename_dialog(&ctx);
         self.reference_dialog(&ctx);
+        self.project_settings_dialog(&ctx);
         self.openfx_dialog(&ctx);
         self.preset_dialog(&ctx);
         self.unsaved_changes_dialog(&ctx);

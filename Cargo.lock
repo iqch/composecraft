@@ -646,7 +646,7 @@ dependencies = [
 [[package]]
 name = "composecraft-ofx"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "cc",
  "composition-core",
@@ -658,7 +658,7 @@ dependencies = [
 [[package]]
 name = "composecraft-runtime"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composecraft-ofx",
  "composition-core",
@@ -673,7 +673,7 @@ dependencies = [
 [[package]]
 name = "composition-core"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "craft-nurbs",
  "craft-patterns",
@@ -684,7 +684,7 @@ dependencies = [
 [[package]]
 name = "composition-engine"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -697,7 +697,7 @@ dependencies = [
 [[package]]
 name = "composition-io-files"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composition-core",
  "composition-engine",
@@ -709,7 +709,7 @@ dependencies = [
 [[package]]
 name = "composition-node-api"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composition-core",
  "craft-nurbs",
@@ -719,7 +719,7 @@ dependencies = [
 [[package]]
 name = "composition-node-basic"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -731,7 +731,7 @@ dependencies = [
 [[package]]
 name = "composition-node-color-correct"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -740,7 +740,7 @@ dependencies = [
 [[package]]
 name = "composition-node-exposure"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -749,7 +749,7 @@ dependencies = [
 [[package]]
 name = "composition-node-grade"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -758,7 +758,7 @@ dependencies = [
 [[package]]
 name = "composition-node-invert"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -767,7 +767,7 @@ dependencies = [
 [[package]]
 name = "composition-node-io"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -778,7 +778,7 @@ dependencies = [
 [[package]]
 name = "composition-node-merge"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -787,7 +787,7 @@ dependencies = [
 [[package]]
 name = "composition-node-ofx"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composecraft-ofx",
  "composition-core",
@@ -798,7 +798,7 @@ dependencies = [
 [[package]]
 name = "composition-node-pan"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -807,7 +807,7 @@ dependencies = [
 [[package]]
 name = "composition-node-registry"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composition-core",
  "composition-node-api",
@@ -913,7 +913,7 @@ dependencies = [
 [[package]]
 name = "craft-compositor-cli"
 version = "0.3.0"
-source = "git+https://github.com/iqch/craft-compositor?branch=main#3d4935c74b3079c022835c152b9f87b208749735"
+source = "git+https://github.com/iqch/craft-compositor?branch=main#e15484844f1f0ffeb5fa16a08af909cd890a4211"
 dependencies = [
  "composecraft-runtime",
  "composition-core",

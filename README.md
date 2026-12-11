@@ -1,5 +1,7 @@
 ## CC-R145 — 2026-12-10 — Diagnostics dock layout and AniCraft geometry inspection
 
+**CC-R147 source candidate:** File → Project Settings… sets FPS, frame range and project resolution; Particle Render exposes Circle and Velocity Strokes falloff controls. Requires CORE-R74. [Revision notes](docs/progress/2026-12-11-cc-r147-project-settings-particle-falloff.md). Windows build not yet verified.
+
 - Diagnostics fills the existing lower dock with a resizable node legend and full-height graph (no fixed 170 px plot minimum and no wasted gap between columns). The plot draws selected node curves in their node colors.
 - Hovering directly on a sampled point or a line segment displays a tooltip **at the cursor** with node name, frame (fractional when hovering between samples), and interpolated execution time in milliseconds.
 - DataFilter uses the same live AniCraft context and host raster source as the render path for input-channel inspection. When the host updates `geometry:points` at the same frame, the inspector cache invalidates and shows current typed Point channels. Missing MovieClip selectors appear explicitly as `geometry:missing`.

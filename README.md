@@ -1,3 +1,5 @@
+**CC-R153 source candidate (2026-12-12):** First hybrid deferred coordinate renderer, projective 4Points, Solid and Gaussian Blur. Windows / Cargo verification pending. Requires CORE-R80.
+
 **CC-R152 source candidate (2026-12-12):** Particle Modify, mass in Diagnostics and Force X/Y. Requires CORE-R79.
 
 **CC-R151 source candidate (2026-12-12):** Transform node and metadata-only Pan, targeting raster/curves/points per channel; no raster resampling in either node. Requires Craft Compositor CORE-R78.

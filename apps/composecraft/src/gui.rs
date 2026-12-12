@@ -54,8 +54,8 @@ mod python_menu;
 // This is the only menu/palette catalog of built-in nodes that can be created.
 // Plugin discovery is independent, because unavailable OFX plugins are not creatable.
 const CREATE_NODE_TYPES: &[(&str, &str, &str)] = &[
-    ("Read", "read", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Crop", "crop", "Img"), ("Displace", "displace", "Img"), ("Pan", "pan", "Img"), ("Transform", "transform", "Img"), ("Merge", "merge", "Img"), ("RasterMix", "raster_mix", "Img"), ("ChannelMath", "channel_math", "Img"), ("ChannelShuffle", "channel_shuffle", "Img"), ("AlphaMult", "alpha_mult", "Img"), ("Flip", "flip", "Img"), ("4Points", "four_points", "Img"), ("Symmetry", "symmetry", "Img"), ("Line", "line", "Img"),
-    ("Background", "background", "Draw"), ("Checkerboard", "checkerboard", "Draw"), ("Pattern", "pattern", "Draw"), ("Vector Field", "vector_field", "Draw"), ("Shape", "shape", "Draw"),
+    ("Read", "read", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Blur", "blur", "Img"), ("Crop", "crop", "Img"), ("Displace", "displace", "Img"), ("Pan", "pan", "Img"), ("Transform", "transform", "Img"), ("Merge", "merge", "Img"), ("RasterMix", "raster_mix", "Img"), ("ChannelMath", "channel_math", "Img"), ("ChannelShuffle", "channel_shuffle", "Img"), ("AlphaMult", "alpha_mult", "Img"), ("Flip", "flip", "Img"), ("4Points", "four_points", "Img"), ("Symmetry", "symmetry", "Img"), ("Line", "line", "Img"),
+    ("Solid", "solid", "Draw"), ("Background", "background", "Draw"), ("Checkerboard", "checkerboard", "Draw"), ("Pattern", "pattern", "Draw"), ("Vector Field", "vector_field", "Draw"), ("Shape", "shape", "Draw"),
     ("Gradient (Ramp)", "ramp", "Draw"), ("PolyCurve", "poly_curve", "Draw"), ("Region", "curve_region", "Draw"),
     ("SDF Meta", "sdf_meta", "Draw"),
     ("Grade", "grade", "Clr"), ("ColorCorrect", "color_correct", "Clr"), ("Exposure", "exposure", "Clr"),
@@ -1683,7 +1683,7 @@ impl ComposeCraftApp {
             NodeOp::Over => Some(1),
             NodeOp::PolyCurve { curve_source: CurveSource::Input, .. } => Some(0),
             NodeOp::Shape { options, .. } | NodeOp::Ramp { options, .. } | NodeOp::PolyCurve { options, .. } if options.apply => Some(0),
-            NodeOp::ParticleModify { .. } | NodeOp::Fit { .. } | NodeOp::Pan { .. } | NodeOp::Transform { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } | NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Output | NodeOp::Placeholder { .. } => Some(0),
+            NodeOp::ParticleModify { .. } | NodeOp::Blur { .. } | NodeOp::Fit { .. } | NodeOp::Pan { .. } | NodeOp::Transform { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } | NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Output | NodeOp::Placeholder { .. } => Some(0),
             _ => None,
         }};
         if let Some(slot) = slot { if let Some(source) = node.inputs.get(slot).copied().flatten().and_then(|id| graph.node(id)) {
@@ -1760,7 +1760,7 @@ impl ComposeCraftApp {
             NodeOp::Read { .. } | NodeOp::ExternalSource { .. } | NodeOp::Write { .. } => Color32::from_rgb(99, 93, 71),
             NodeOp::Merge { .. } | NodeOp::ChannelMath { .. } | NodeOp::RasterMix { .. } | NodeOp::Over => Color32::from_rgb(69, 106, 68),
             NodeOp::Push { .. } | NodeOp::Pull { .. } | NodeOp::ParticleEmit { .. } | NodeOp::ParticleSimulate { .. } | NodeOp::ParticleModify { .. } | NodeOp::ParticleRender { .. } => Color32::from_rgb(85, 89, 145),
-            NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Pan { .. } | NodeOp::Transform { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } | NodeOp::ChannelShuffle { .. } | NodeOp::AlphaMult { .. } | NodeOp::Flip { .. } | NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Line { .. } => Color32::from_rgb(147, 98, 43),
+            NodeOp::Blur { .. } | NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Pan { .. } | NodeOp::Transform { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } | NodeOp::ChannelShuffle { .. } | NodeOp::AlphaMult { .. } | NodeOp::Flip { .. } | NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Line { .. } => Color32::from_rgb(147, 98, 43),
             NodeOp::Background { .. } | NodeOp::Checkerboard { .. } | NodeOp::Pattern { .. } | NodeOp::VectorField { .. } | NodeOp::Solid { .. } | NodeOp::Fit { .. } | NodeOp::Shape { .. } | NodeOp::Ramp { .. } | NodeOp::PolyCurve { .. } | NodeOp::CurveRegion { .. } | NodeOp::SdfMeta { .. } => Color32::from_rgb(74, 80, 85),
             NodeOp::Viewer | NodeOp::Output => Color32::from_rgb(77, 84, 106),
             NodeOp::Ofx { .. } => Color32::from_rgb(71, 85, 116),
@@ -2467,6 +2467,8 @@ impl ComposeCraftApp {
     // Longer usage notes live in Node Info, not in the scroll-heavy Controls tab.
     fn node_usage(op: &NodeOp) -> &'static [&'static str] {
         match op {
+            NodeOp::Solid { .. } => &["Constant RGBA over the project canvas."],
+            NodeOp::Blur { .. } => &["Gaussian blur; radius is in image pixels, zero is identity. The deferred evaluator requests neighboring samples."],
             NodeOp::Background { .. } => &["Optional raster input is composited with the generated color. Fallback dimensions apply without an input raster."],
             NodeOp::Checkerboard { .. } => &["Optional raster input is composited with the checkerboard. Fallback dimensions apply without an input raster."],
             NodeOp::Pattern { .. } => &["Scalar mask output: R=G=B in [0,1], alpha=1. Can drive Grade / ColorCorrect mask inputs.", "Spatial order: Zoom → Rotate → Offset, then Frequency. Rotation is about (0,0). Time is in frames; period is in field coordinates after Pixel Scale."],
@@ -2482,7 +2484,7 @@ impl ComposeCraftApp {
             NodeOp::Crop { .. } => &["Crop is metadata: zero width or height extends to the image edge. Viewer and Writer honor the bounds; intermediate pixels remain unchanged."],
             NodeOp::ChannelShuffle { .. } => &["Select RGBA channels or constants 0 and 1. Examples: A (single component), AAA1, R00A, G001."],
             NodeOp::AlphaMult { .. } => &["Premultiply / unpremultiply linear RGBA. Most upstream images are already premultiplied."],
-            NodeOp::FourPoints { .. } => &["Map four image corners to new positions. Manual coordinates are normalized to the canvas (0 = top/left, 1 = bottom/right). Named Point channels use pixel coordinates and override manual corners when present."],
+            NodeOp::FourPoints { .. } => &["Projective raster transformer: stores a homography without resampling. Manual coordinates are normalized to the canvas (0 = top/left, 1 = bottom/right). Named Point channels use pixel coordinates and override manual corners when present."],
             NodeOp::Symmetry { .. } => &["Mirror or repeat a sector radially. Manual center and axis coordinates are normalized; named Point inputs use pixel coordinates.", "Sway is available only when Sides is even."],
             NodeOp::Line { .. } => &["Draw onto the input raster. Manual endpoint controls use pixel coordinates; named Point channels override them when available.", "Cap affects exposed ends of enabled line sections. Width Opacity: 0 is left edge, 1 is right edge; drag spline points, double-click to add and right-click to remove."],
             NodeOp::RasterMix { .. } => &["0 = raster A, 1 = raster B; optional Mask multiplies the mix amount."],
@@ -3060,6 +3062,9 @@ impl ComposeCraftApp {
                     spline.name = format!("value{index}"); splines.push(spline); changed = true;
                 }
                 if ui.button("Curve Editor").clicked() { self.curve_tab = true; self.console_active = false; self.performance_diagnostics_tab = false; }
+            }
+            NodeOp::Blur { radius } => {
+                ui.horizontal(|ui| { ui.label("Radius (px)"); changed |= ui.add(egui::DragValue::new(radius).range(0.0..=32.0).speed(0.1)).changed(); });
             }
             NodeOp::Solid { rgba } => {
                 ui.horizontal(|ui| {
@@ -5529,6 +5534,7 @@ impl ComposeCraftApp {
     fn node_kind(op: &NodeOp) -> &'static str {
         match op {
             NodeOp::Solid { .. } => "Solid",
+            NodeOp::Blur { .. } => "Blur",
             NodeOp::Background { .. } => "Background",
             NodeOp::Checkerboard { .. } => "Checkerboard",
             NodeOp::Pattern { .. } => "Pattern",
@@ -5793,6 +5799,8 @@ impl ComposeCraftApp {
             "push" => serde_json::to_value(NodeOp::push_default()).expect("Push defaults"),
             "pull" => serde_json::to_value(NodeOp::pull_default()).expect("Pull defaults"),
             "write" => json!({"kind":"write","filename":"render.####.png","first_frame":settings.first_frame,"last_frame":settings.last_frame,"frame_increment":1,"format":composition_core::RasterFormat::rgba32f(Some([settings.width, settings.height])),"force_resolution":true,"roi_rows":16,"delay":0}),
+            "solid" => json!({"kind":"solid","rgba":[0.0,0.0,0.0,1.0]}),
+            "blur" => json!({"kind":"blur","radius":2.0}),
             "background" => json!({"kind":"background","rgba":[0.0,0.0,0.0,1.0],"width":1920,"height":1080}),
             "checkerboard" => json!({"kind":"checkerboard","color_a":[0.85,0.85,0.85,1.0],"color_b":[0.55,0.55,0.55,1.0],"cell_size":64.0,"width":1920,"height":1080}),
             "pattern" => serde_json::to_value(NodeOp::pattern_default()).expect("pattern defaults"),
@@ -5834,7 +5842,7 @@ impl ComposeCraftApp {
             }
             _ => return None,
         };
-        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "curve_select" => "CurveSelect", "push" => "Push", "pull" => "Pull", "data_filter" => "DataFilter", "data_merge" => "DataMerge", "point" => "Point", "particle_emit" => "Particle Emit", "particle_simulate" => "Particle Simulate", "particle_modify" => "Particle Modify", "particle_render" => "Particle Render", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "pattern" => "Pattern", "vector_field" => "Vector Field", "displace" => "Displace", "fit" => "Fit", "merge" => "Merge", "channel_math" => "ChannelMath", "raster_mix" => "RasterMix", "channel_shuffle" => "ChannelShuffle", "alpha_mult" => "AlphaMult", "flip" => "Flip", "four_points" => "4Points", "symmetry" => "Symmetry", "line" => "Line", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "transform" => "Transform", "crop" => "Crop", "shape" => "Shape", "ramp" => "Gradient", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
+        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "curve_select" => "CurveSelect", "push" => "Push", "pull" => "Pull", "data_filter" => "DataFilter", "data_merge" => "DataMerge", "point" => "Point", "particle_emit" => "Particle Emit", "particle_simulate" => "Particle Simulate", "particle_modify" => "Particle Modify", "particle_render" => "Particle Render", "write" => "Write", "solid" => "Solid", "blur" => "Blur", "background" => "Background", "checkerboard" => "Checkerboard", "pattern" => "Pattern", "vector_field" => "Vector Field", "displace" => "Displace", "fit" => "Fit", "merge" => "Merge", "channel_math" => "ChannelMath", "raster_mix" => "RasterMix", "channel_shuffle" => "ChannelShuffle", "alpha_mult" => "AlphaMult", "flip" => "Flip", "four_points" => "4Points", "symmetry" => "Symmetry", "line" => "Line", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "transform" => "Transform", "crop" => "Crop", "shape" => "Shape", "ramp" => "Gradient", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
         Some((label, op))
     }
 

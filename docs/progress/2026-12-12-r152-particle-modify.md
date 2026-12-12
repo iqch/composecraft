@@ -1,0 +1,3 @@
+# CC-R152 — Particle Modify
+
+Other → Particle Modify, with Particles and Sample raster inputs. Compact Controls: Activate, Attribute (Position, Velocity, Acceleration, Color, Mass, Size, Lifetime), Sample channel (RGBA, Red, Green, Blue, Alpha, Luminance), Scale, Operation (Add, Subtract, Multiply, Divide, Replace). Uses the shared `particle_modify` operation; Node Info contains the description, not Controls. Diagnostics reports mass. Particle Simulate labels the existing additional acceleration parameter Force X/Y, with mass-dependent simulation in CORE-R79. Unit mass preserves previous behavior. Requires the matching published CORE-R79 dependency and updated Cargo.lock. Source candidate; Rust and GUI execution pending.

@@ -1,6 +1,6 @@
 ## Particle system nodes (CC-R128)
 
-The implemented graph-node category **Other** includes **Particle Emit**, **Particle Simulate**, and **Particle Render**. This is distinct from the separately documented Natron plugin catalog. See [Particle nodes](particles.md).
+The implemented graph-node category **Other** includes **Particle Emit**, **Particle Simulate**, **Particle Modify**, and **Particle Render**. This is distinct from the separately documented Natron plugin catalog. See [Particle nodes](particles.md).
 
 
 

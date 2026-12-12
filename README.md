@@ -1,3 +1,7 @@
+**CC-R152 source candidate (2026-12-12):** Particle Modify, mass in Diagnostics and Force X/Y. Requires CORE-R79.
+
+**CC-R151 source candidate (2026-12-12):** Transform node and metadata-only Pan, targeting raster/curves/points per channel; no raster resampling in either node. Requires Craft Compositor CORE-R78.
+
 **CC-R150 source candidate (2026-12-11):** Removes non-operational explanations from node Controls panels and shared parameter editors; moves usage notes to Node Info. Keeps editable parameters, error messages and Bindings controls, and moves the Center Node button into each property card header. No Craft Compositor core changes required. [Details](docs/progress/2026-12-11-cc-r150-compact-node-controls.md). Windows build remains pending.
 
 **CC-R149 source candidate (2026-12-11):** Restores the velocity stroke center-position control (0–1) and documents asymmetric falloff toward both ends; requires CORE-R77. [Details](docs/progress/2026-12-11-cc-r149-velocity-stroke-center.md). Windows build remains pending.

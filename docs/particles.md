@@ -1,3 +1,9 @@
+# CC-R152 — Particle Modify
+
+Other → Particle Modify, with Particles and Sample raster inputs. Compact Controls: Activate, Attribute (Position, Velocity, Acceleration, Color, Mass, Size, Lifetime), Sample channel (RGBA, Red, Green, Blue, Alpha, Luminance), Scale, Operation (Add, Subtract, Multiply, Divide, Replace). Uses the shared `particle_modify` operation; Node Info contains the description, not Controls. Diagnostics reports mass. Particle Simulate labels the existing additional acceleration parameter Force X/Y, with mass-dependent simulation in CORE-R79. Unit mass preserves previous behavior. Requires the matching published CORE-R79 dependency and updated Cargo.lock. Source candidate; Rust and GUI execution pending.
+
+---
+
 > **CC-R149 note:** Particle Render has a `Stroke center position` control from 0 (particle at stroke tail) through 0.5 (midpoint) to 1 (head). With `Stroke falloff=0`, opacity peaks at the particle and fades to either endpoint, even for off-center positions; at 1 it stays constant. Requires CORE-R77.
 
 > **CC-R148:** Particle Emit displays angular parameters in degrees while storing radians in the graph for engine/JSON compatibility. In Particle Render, Velocity strokes use Size scale for stroke width and Velocity stroke scale for total length. Stroke falloff is 0–1 (0 fades linearly from the particle center to both ends, 1 has no longitudinal fade); the old peak-position control is hidden and its saved value ignored by the R76 rasterizer. Stroke antialiasing is computed from pixel-center coverage. The renderer requires the matching Craft Compositor CORE-R76 Git dependency.

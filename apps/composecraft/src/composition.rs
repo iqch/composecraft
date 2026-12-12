@@ -34,9 +34,8 @@ struct ProgressivePreview {
 
 impl ProgressivePreview {
     fn new(width: u32, height: u32) -> Self {
-        let ratio = (1024.0 / width.max(height) as f32).min(1.0);
-        let scaled_width = ((width as f32 * ratio).round() as usize).max(1);
-        let scaled_height = ((height as f32 * ratio).round() as usize).max(1);
+        let scaled_width = (width as usize).max(1);
+        let scaled_height = (height as usize).max(1);
         Self { full_width: width, full_height: height, width: scaled_width, height: scaled_height, data: vec![0; scaled_width * scaled_height * 4], dirty: false, last_upload: Instant::now() - Duration::from_secs(1) }
     }
 
@@ -254,6 +253,8 @@ impl CompositionRuntime {
         self.stream = Some(self.engine.submit(Arc::new(prepared), source));
         Ok(())
     }
+
+    pub fn invalidate_preview(&mut self) { if let Some(preview) = &mut self.preview { preview.dirty = true; } }
 
     pub fn take_preview(&mut self) -> Option<PreviewUpdate> {
         let preview = self.preview.as_mut()?;

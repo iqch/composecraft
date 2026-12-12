@@ -90,7 +90,7 @@ pub(crate) fn describe_packet(packet: &Packet) -> Vec<String> {
             Channel::Particles(system) => {
                 let mut summary = format!("particle system '{}' transform={:?}; first particles:", system.name, system.transform);
                 for particle in system.particles.iter().take(3) {
-                    summary.push_str(&format!("\n  #{} '{}' pos={:?} vel={:?} accel={:?} size={} age={} born={} lifetime={} color={:?}", particle.id, particle.name, particle.position, particle.velocity, particle.acceleration, particle.size, particle.age, particle.born, particle.lifetime, particle.color));
+                    summary.push_str(&format!("\n  #{} '{}' pos={:?} vel={:?} accel={:?} mass={} size={} age={} born={} lifetime={} color={:?}", particle.id, particle.name, particle.position, particle.velocity, particle.acceleration, particle.mass, particle.size, particle.age, particle.born, particle.lifetime, particle.color));
                 }
                 if system.particles.len() > 3 { summary.push_str(&format!("\n  ... {} more (total count above)", system.particles.len() - 3)); }
                 summary
@@ -329,7 +329,7 @@ mod tests {
         use composition_node_api::{Particle, ParticleSystem, PARTICLES_CHANNEL};
         let mut packet = Packet::new();
         let mut system = ParticleSystem::empty("ps");
-        system.particles.push(Particle { id: 7, name: "p".into(), position: [1.0, 2.0], velocity: [0.0; 2], acceleration: [0.0; 2], size: 1.0, age: 0.0, born: 1.0, lifetime: 10.0, color: [1.0; 4] });
+        system.particles.push(Particle { mass: 1.0, id: 7, name: "p".into(), position: [1.0, 2.0], velocity: [0.0; 2], acceleration: [0.0; 2], size: 1.0, age: 0.0, born: 1.0, lifetime: 10.0, color: [1.0; 4] });
         packet.set_particles(Arc::new(system)).unwrap();
         let summary = describe_packet(&packet);
         assert!(summary[0].contains("PARTICLES 'ps' count=1"), "{}", summary.join("\n"));

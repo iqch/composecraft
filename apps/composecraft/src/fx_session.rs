@@ -101,6 +101,8 @@ impl EffectFileSession {
         std::fs::write(path.with_extension("request"), b"refresh").map_err(|error| format!("cannot request AniCraft source raster: {error}"))
     }
 
+    pub(crate) fn invalidate_raster_preview(&mut self) { self.raster_version = None; }
+
     pub(crate) fn raster_update(&mut self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
         self.refresh_bounds();
         let Some(path) = &self.raster_path else { return Ok(None); };

@@ -1,4 +1,4 @@
-use composition_core::{ParticleDensity, ParticleEmitterSource, ParticleRenderMode, FieldVectorMode, PatternSettings, CurveMode, CurveSource, PolyData, ColorMode, Domain, Profile, parse_ofx_controls, BoundaryMode, FitAlign, FitBorderMode, FitMode, Graph, InterpolationMode, MergeFormatSource, MergeOperation, ChannelMathMode, MaskChannel, Node, NodeId, NodeOp, OnscreenControlKind, OnscreenGizmo, OnscreenGizmoLayer, OnscreenGizmoShape};
+use composition_core::{ParticleDensity, ParticleEmitterSource, ParticleRenderMode, ParticleAttribute, ParticleSampleChannel, ParticleModifyOperation, FieldVectorMode, PatternSettings, CurveMode, CurveSource, PolyData, ColorMode, Domain, Profile, parse_ofx_controls, BoundaryMode, FitAlign, FitBorderMode, FitMode, Graph, InterpolationMode, MergeFormatSource, MergeOperation, ChannelMathMode, MaskChannel, Node, NodeId, NodeOp, OnscreenControlKind, OnscreenGizmo, OnscreenGizmoLayer, OnscreenGizmoShape};
 use eframe::egui;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use composecraft_automation::{remoting::RemoteServer, Controller, available_render_workers, display_prepared_viewer, render_preview_snapshot};
@@ -54,14 +54,14 @@ mod python_menu;
 // This is the only menu/palette catalog of built-in nodes that can be created.
 // Plugin discovery is independent, because unavailable OFX plugins are not creatable.
 const CREATE_NODE_TYPES: &[(&str, &str, &str)] = &[
-    ("Read", "read", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Crop", "crop", "Img"), ("Displace", "displace", "Img"), ("Pan", "pan", "Img"), ("Merge", "merge", "Img"), ("RasterMix", "raster_mix", "Img"), ("ChannelMath", "channel_math", "Img"), ("ChannelShuffle", "channel_shuffle", "Img"), ("AlphaMult", "alpha_mult", "Img"), ("Flip", "flip", "Img"), ("4Points", "four_points", "Img"), ("Symmetry", "symmetry", "Img"), ("Line", "line", "Img"),
+    ("Read", "read", "Img"), ("Write", "write", "Img"), ("Fit", "fit", "Img"), ("Crop", "crop", "Img"), ("Displace", "displace", "Img"), ("Pan", "pan", "Img"), ("Transform", "transform", "Img"), ("Merge", "merge", "Img"), ("RasterMix", "raster_mix", "Img"), ("ChannelMath", "channel_math", "Img"), ("ChannelShuffle", "channel_shuffle", "Img"), ("AlphaMult", "alpha_mult", "Img"), ("Flip", "flip", "Img"), ("4Points", "four_points", "Img"), ("Symmetry", "symmetry", "Img"), ("Line", "line", "Img"),
     ("Background", "background", "Draw"), ("Checkerboard", "checkerboard", "Draw"), ("Pattern", "pattern", "Draw"), ("Vector Field", "vector_field", "Draw"), ("Shape", "shape", "Draw"),
     ("Gradient (Ramp)", "ramp", "Draw"), ("PolyCurve", "poly_curve", "Draw"), ("Region", "curve_region", "Draw"),
     ("SDF Meta", "sdf_meta", "Draw"),
     ("Grade", "grade", "Clr"), ("ColorCorrect", "color_correct", "Clr"), ("Exposure", "exposure", "Clr"),
     ("Invert", "invert", "Clr"),
     ("Point", "point", "Oth"), ("DataFilter", "data_filter", "Oth"), ("DataMerge", "data_merge", "Oth"),
-    ("Particle Emit", "particle_emit", "Oth"), ("Particle Simulate", "particle_simulate", "Oth"), ("Particle Render", "particle_render", "Oth"),
+    ("Particle Emit", "particle_emit", "Oth"), ("Particle Simulate", "particle_simulate", "Oth"), ("Particle Modify", "particle_modify", "Oth"), ("Particle Render", "particle_render", "Oth"),
     ("Diagnostics", "diagnostics", "Oth"), ("Push", "push", "Oth"), ("Pull", "pull", "Oth"), ("ExternalSource", "external_source", "Oth"), ("CurveSelect", "curve_select", "Oth"), ("AnimCurve", "anim_curve", "Oth"), ("Container", "container", "Oth"), ("Viewer", "viewer", "Oth"), ("Output", "output", "Oth"),
 ];
 
@@ -330,6 +330,7 @@ struct ComposeCraftApp {
     onscreen_ofx_slider_positions: HashMap<(NodeId, String), [f32; 2]>,
     pan_extent_cache: Option<(NodeId, i32, String, [u32; 2])>,
     onscreen_drag: Option<OnscreenDrag>,
+    transform_drag_start: Option<(NodeId, String, NodeOp, [f32; 2])>,
     crop_corner_drag: Option<CropCornerDrag>,
     crop_corner_positions: HashMap<NodeId, CropCornerState>,
     drawing_crop_cache: Option<(NodeId, i32, String, Option<[u32; 4]>)>,
@@ -441,6 +442,7 @@ struct ComposeCraftApp {
     temporary_viewer: Option<TemporaryViewer>,
     last_spatial_preview: Option<NodeId>,
     viewer_channels: &'static str,
+    viewer_divisor: u32,
     viewer_fit: bool,
     viewer_zoom: f32,
     viewer_pan: Vec2,
@@ -523,6 +525,7 @@ impl ComposeCraftApp {
             onscreen_ofx_slider_positions: HashMap::new(),
             pan_extent_cache: None,
             onscreen_drag: None,
+            transform_drag_start: None,
             crop_corner_drag: None,
             crop_corner_positions: HashMap::new(),
             drawing_crop_cache: None,
@@ -634,6 +637,7 @@ impl ComposeCraftApp {
             temporary_viewer: None,
             last_spatial_preview: None,
             viewer_channels,
+            viewer_divisor: match preferences.get("viewer_divisor").and_then(Value::as_u64) { Some(2) => 2, Some(4) => 4, _ => 1 },
             viewer_fit: true,
             viewer_zoom: 1.0,
             viewer_pan: Vec2::ZERO,
@@ -1036,6 +1040,7 @@ impl ComposeCraftApp {
         self.drawing_color_anchor = None;
         self.drawing_weight_drag = None;
         self.onscreen_drag = None;
+        self.transform_drag_start = None;
         self.crop_corner_drag = None;
         self.crop_corner_positions.clear();
         self.remote_selected_viewer = None;
@@ -1678,7 +1683,7 @@ impl ComposeCraftApp {
             NodeOp::Over => Some(1),
             NodeOp::PolyCurve { curve_source: CurveSource::Input, .. } => Some(0),
             NodeOp::Shape { options, .. } | NodeOp::Ramp { options, .. } | NodeOp::PolyCurve { options, .. } if options.apply => Some(0),
-            NodeOp::Fit { .. } | NodeOp::Pan { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } | NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Output | NodeOp::Placeholder { .. } => Some(0),
+            NodeOp::ParticleModify { .. } | NodeOp::Fit { .. } | NodeOp::Pan { .. } | NodeOp::Transform { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } | NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Output | NodeOp::Placeholder { .. } => Some(0),
             _ => None,
         }};
         if let Some(slot) = slot { if let Some(source) = node.inputs.get(slot).copied().flatten().and_then(|id| graph.node(id)) {
@@ -1754,8 +1759,8 @@ impl ComposeCraftApp {
         match op {
             NodeOp::Read { .. } | NodeOp::ExternalSource { .. } | NodeOp::Write { .. } => Color32::from_rgb(99, 93, 71),
             NodeOp::Merge { .. } | NodeOp::ChannelMath { .. } | NodeOp::RasterMix { .. } | NodeOp::Over => Color32::from_rgb(69, 106, 68),
-            NodeOp::Push { .. } | NodeOp::Pull { .. } | NodeOp::ParticleEmit { .. } | NodeOp::ParticleSimulate { .. } | NodeOp::ParticleRender { .. } => Color32::from_rgb(85, 89, 145),
-            NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Pan { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } | NodeOp::ChannelShuffle { .. } | NodeOp::AlphaMult { .. } | NodeOp::Flip { .. } | NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Line { .. } => Color32::from_rgb(147, 98, 43),
+            NodeOp::Push { .. } | NodeOp::Pull { .. } | NodeOp::ParticleEmit { .. } | NodeOp::ParticleSimulate { .. } | NodeOp::ParticleModify { .. } | NodeOp::ParticleRender { .. } => Color32::from_rgb(85, 89, 145),
+            NodeOp::Grade { .. } | NodeOp::ColorCorrect { .. } | NodeOp::Exposure { .. } | NodeOp::Invert | NodeOp::Pan { .. } | NodeOp::Transform { .. } | NodeOp::Crop { .. } | NodeOp::Displace { .. } | NodeOp::ChannelShuffle { .. } | NodeOp::AlphaMult { .. } | NodeOp::Flip { .. } | NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Line { .. } => Color32::from_rgb(147, 98, 43),
             NodeOp::Background { .. } | NodeOp::Checkerboard { .. } | NodeOp::Pattern { .. } | NodeOp::VectorField { .. } | NodeOp::Solid { .. } | NodeOp::Fit { .. } | NodeOp::Shape { .. } | NodeOp::Ramp { .. } | NodeOp::PolyCurve { .. } | NodeOp::CurveRegion { .. } | NodeOp::SdfMeta { .. } => Color32::from_rgb(74, 80, 85),
             NodeOp::Viewer | NodeOp::Output => Color32::from_rgb(77, 84, 106),
             NodeOp::Ofx { .. } => Color32::from_rgb(71, 85, 116),
@@ -1883,18 +1888,33 @@ impl ComposeCraftApp {
         if value <= 0.0031308 { value * 12.92 } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 }
     }
 
-    fn rendered_frame_image(frame: &composition_core::Frame, channels: &str) -> egui::ColorImage {
-                let max_dimension = frame.width.max(frame.height).max(1);
-                let reduction = (2048.0 / max_dimension as f32).min(1.0);
-                let width = ((frame.width as f32 * reduction).round() as u32).max(1);
-                let height = ((frame.height as f32 * reduction).round() as u32).max(1);
+    fn viewer_preview_size(width: u32, height: u32, divisor: u32) -> [u32; 2] {
+        let divisor = match divisor { 2 => 2, 4 => 4, _ => 1 };
+        [width.div_ceil(divisor).max(1), height.div_ceil(divisor).max(1)]
+    }
+
+    fn viewer_rgba_image(width: u32, height: u32, rgba: &[u8], divisor: u32) -> egui::ColorImage {
+        let [w, h] = Self::viewer_preview_size(width, height, divisor);
+        if [w, h] == [width, height] { return egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba); }
+        let mut pixels = Vec::with_capacity(w as usize * h as usize * 4);
+        for y in 0..h { for x in 0..w {
+            let sx = x as u64 * width as u64 / w as u64;
+            let sy = y as u64 * height as u64 / h as u64;
+            let index = ((sy * width as u64 + sx) * 4) as usize;
+            pixels.extend_from_slice(&rgba[index..index + 4]);
+        } }
+        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels)
+    }
+
+    fn rendered_frame_image(frame: &composition_core::Frame, channels: &str, divisor: u32) -> egui::ColorImage {
+                let [width, height] = Self::viewer_preview_size(frame.width, frame.height, divisor);
                 let mut pixels = Vec::with_capacity((width * height * 4) as usize);
                 for y in 0..height {
                     for x in 0..width {
                         let source_x = x as u64 * frame.width as u64 / width as u64;
                         let source_y = y as u64 * frame.height as u64 / height as u64;
                         let straight = frame.pixel(source_x as u32, source_y as u32).map(|pixel| pixel.straight()).unwrap_or([0.0; 4]);
-                        let checker = if (x / 16 + y / 16) % 2 == 0 { 0.24 } else { 0.33 };
+                        let checker = if (source_x / 16 + source_y / 16) % 2 == 0 { 0.24 } else { 0.33 };
                         let rgb = match channels {
                             "R" => [straight[0]; 3],
                             "G" => [straight[1]; 3],
@@ -2025,8 +2045,8 @@ impl ComposeCraftApp {
         playing || pending_tweaks || fractional || spatial || temporary || !writer_connected
     }
 
-    fn viewer_image(frame: Arc<composition_core::Frame>, area: [u32; 4], channels: &str) -> ViewerImage {
-        let image = if frame.width == 0 || frame.height == 0 || frame.pixels.is_empty() { None } else { Some(Self::rendered_frame_image(&frame, channels)) };
+    fn viewer_image(frame: Arc<composition_core::Frame>, area: [u32; 4], channels: &str, divisor: u32) -> ViewerImage {
+        let image = if frame.width == 0 || frame.height == 0 || frame.pixels.is_empty() { None } else { Some(Self::rendered_frame_image(&frame, channels, divisor)) };
         ViewerImage { dimensions: [frame.width, frame.height], area, image }
     }
 
@@ -2103,6 +2123,7 @@ impl ComposeCraftApp {
         let native_curves = self.effect_session.as_ref().map(|session| session.native_curves().to_vec()).unwrap_or_default();
         let (settings, workers) = { let controller = self.controller.lock().expect("controller lock"); (controller.settings().clone(), controller.render_workers()) };
         let channels = self.viewer_channels;
+        let divisor = self.viewer_divisor;
         self.dirty = false;
         self.viewer_job = Some(ViewerJob { output, frame, key: String::new(), trace: false, remote: true, live_writer: false });
         self.viewer_server.submit(ctx, move |cancelled| {
@@ -2110,7 +2131,7 @@ impl ComposeCraftApp {
             let (image, area) = if let Some((width, height, pixels)) = float_raster {
                 composecraft_runtime::render_branch_with_native_curves(&original, output, width, height, render_frame, &pixels, &native_curves).and_then(composecraft_runtime::crop_for_viewer).map(|(image, area)| (Arc::new(image), area))?
             } else { render_preview_snapshot(&graph, &settings, output, render_frame, workers, cancelled)? };
-            Ok(Self::viewer_image(image, area, channels))
+            Ok(Self::viewer_image(image, area, channels, divisor))
         });
     }
 
@@ -2139,7 +2160,7 @@ impl ComposeCraftApp {
                             self.thumbnail_textures.insert(id, texture);
                         }
                     }
-                    let texture = ctx.load_texture("anicraft-fx-source", egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba), egui::TextureOptions::LINEAR);
+                    let texture = ctx.load_texture("anicraft-fx-source", Self::viewer_rgba_image(width, height, &rgba, self.viewer_divisor), egui::TextureOptions::LINEAR);
                     self.remote_source_preview = Some(texture.clone());
                     self.remote_source_size = [width, height];
                     if let Some((frame,time)) = session.host_timing() {
@@ -2277,12 +2298,13 @@ impl ComposeCraftApp {
         // unchanged even though the playhead moves.
         if Self::viewer_needs_snapshot(self.playing, pending_tweaks, fractional, spatial_preview.is_some(), self.temporary_viewer.is_some(), composecraft_runtime::io_pipeline::connected_writer(&render_graph, output).is_some()) {
             let channels = self.viewer_channels;
+            let divisor = self.viewer_divisor;
             let frame = evaluation.frame;
             self.viewer_job = Some(ViewerJob { output, frame, key: attempt_key, trace: trace_ofx, remote: false, live_writer: false });
             self.viewer_server.submit(ctx, move |cancelled| {
                 if std::env::var("COMPOSECRAFT_NODE_DIAGNOSTICS").is_ok_and(|value| value.eq_ignore_ascii_case("ON")) { composition_engine::clear_node_diagnostics_for_frame(frame); }
                 let (image, area) = render_preview_snapshot(&render_graph, &settings, output, frame, workers, cancelled)?;
-                Ok(Self::viewer_image(image, area, channels))
+                Ok(Self::viewer_image(image, area, channels, divisor))
             });
             return;
         }
@@ -2304,11 +2326,12 @@ impl ComposeCraftApp {
             return;
         }
         let channels = self.viewer_channels;
+        let divisor = self.viewer_divisor;
         let frame = evaluation.frame;
         self.viewer_job = Some(ViewerJob { output, frame, key: attempt_key, trace: trace_ofx, remote: false, live_writer: true });
         self.viewer_server.submit(ctx, move |_| {
             let (image, area) = display_prepared_viewer(executor.as_ref(), &render_graph, output, frame, prepared.as_ref())?;
-            Ok(Self::viewer_image(image, area, channels))
+            Ok(Self::viewer_image(image, area, channels, divisor))
         });
     }
 
@@ -2454,6 +2477,8 @@ impl ComposeCraftApp {
             NodeOp::PolyCurve { .. } => &["With Input selected the live input curve drives the shape. Make an editable copy to change its control points.", "Rasterization is in output pixels independently of viewer zoom; subdivision settings affect colored NURBS. Length opacity is independent of width opacity."],
             NodeOp::CurveRegion { .. } => &["Region uses two closed contours, outer then inner, with no stroke."],
             NodeOp::SdfMeta { .. } => &["Pixar / RiBlobby-style implicit composition from closed curves and their fill colors.", "Reducing Inputs disconnects removed sockets while retaining the indices of remaining inputs."],
+            NodeOp::Transform { .. } => &["Three points define a parallelgram: Point 0 is the top-left origin, Point X1 is the X-axis endpoint, Point Y2 is the Y-axis endpoint. Coordinates and pivots are in image pixels in Controls.", "On screen: drag Point 0 to translate, Ctrl+Point 0 to rotate around Rotate pivot, Ctrl+Point X1/Y2 to scale one axis, Shift+Point X1/Y2 for uniform scaling, Alt+Point X1/Y2 to shear, Alt+Point 0 to offset just the origin. Transform matrices travel as channel metadata without changing pixels or authored points."],
+            NodeOp::Pan { .. } => &["Pan attaches a translation/zoom matrix to selected raster, curve, and point channels without raster resampling. Data channels can be excluded individually."],
             NodeOp::Crop { .. } => &["Crop is metadata: zero width or height extends to the image edge. Viewer and Writer honor the bounds; intermediate pixels remain unchanged."],
             NodeOp::ChannelShuffle { .. } => &["Select RGBA channels or constants 0 and 1. Examples: A (single component), AAA1, R00A, G001."],
             NodeOp::AlphaMult { .. } => &["Premultiply / unpremultiply linear RGBA. Most upstream images are already premultiplied."],
@@ -2467,7 +2492,8 @@ impl ComposeCraftApp {
             NodeOp::DataMerge { .. } => &["Merge channels in input order 1→N. For the same channel name and type, the highest input wins."],
             NodeOp::Point { .. } => &["Add or update named points carrying position and RGBA."],
             NodeOp::ParticleEmit { .. } => &["Append particles to a supplied ParticleSystem or create a new one. New system name is used only when no incoming system exists. Blank uses this node name.", "Empty Source name chooses the first compatible Point / Curve / Raster source. Input 1 accepts a particle packet; input 2 is an optional emission source.", "Particle generation and integration are CPU-parallel."],
-            NodeOp::ParticleSimulate { .. } => &["Integrates local positions and velocities, discarding expired particles. No FPS conversion."],
+            NodeOp::ParticleSimulate { .. } => &["Integrates local positions and velocities. Additional force is divided by mass; direct particle acceleration is unchanged. Expired particles are removed."],
+            NodeOp::ParticleModify { .. } => &["Samples the second input raster at each particle position. RGBA supplies R/G for vectors, RGBA for color, and R for scalars. Other channels broadcast. The sample is multiplied by Scale, then applied to the selected attribute. Outside raster and invalid operations preserve the attribute."],
             NodeOp::ParticleRender { .. } => &["Renders particles in CPU linear premultiplied RGBA. The first input supplies particles; with Apply to input, optional raster input 2 (or raster data in input 1) is the compositing background. Without a raster, fallback dimensions apply.", "Size scale controls stroke width; Velocity stroke scale controls length. Stroke center position: 0 = particle at tail, 0.5 = middle, 1 = head. Stroke falloff: 0 = fade outward from particle to both ends, 1 = no fade.", "Circle falloff: 0 = solid disc, 1 = linear alpha fade to circumference. Particle attributes remain available downstream."],
             NodeOp::Push { .. } => &["Store a frame-indexed packet in RAM without removing its other channels. Fallback is used when Source is disconnected or the forced fallback frame is requested.", "Pull addresses Push by NAME, not node ID. Duplicate names are ambiguous."],
             NodeOp::Pull { .. } => &["Read an already cached frame without evaluating Source. If missing, use that Push node's Fallback input or a transparent raster."],
@@ -2922,6 +2948,73 @@ impl ComposeCraftApp {
                 }
             }
         }
+        changed
+    }
+
+    fn spatial_targets_editor(&mut self, ui: &mut egui::Ui, graph: &Graph, node: &Node, targets: &mut composition_core::TransformTargets) -> bool {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label("Transform data");
+            changed |= ui.checkbox(&mut targets.raster, "Raster").changed();
+            changed |= ui.checkbox(&mut targets.curves, "Curves").changed();
+            changed |= ui.checkbox(&mut targets.points, "Points").changed();
+        });
+        egui::CollapsingHeader::new("Data channels").id_salt((node.id, "spatial-channel-list")).show(ui, |ui| {
+            let mut channels = node.inputs.first().and_then(|id| *id).and_then(|id| graph.node(id))
+                .map(|source| Self::output_socket_channels(graph, source, node.input_outputs.first().copied().unwrap_or(0), 0)).unwrap_or_default();
+            let host_revision = self.effect_session.as_ref().map_or(0, |session| session.host_context_revision());
+            let graph_revision = self.controller.lock().expect("controller lock").graph_render_revision();
+            let key = egui::Id::new(("spatial-data-preview", node.id, self.timeline_channel.frame(), graph_revision, host_revision));
+            let mut cached = ui.ctx().data(|data| data.get_temp::<Result<Vec<(String, String)>, String>>(key));
+            let refresh = ui.small_button("Refresh input channels").clicked();
+            if (refresh || cached.is_none()) && node.inputs.first().copied().flatten().is_some() {
+                let source = node.inputs[0].expect("connected spatial node");
+                let settings = self.controller.lock().expect("controller lock").settings().clone();
+                let mut inspected = graph.clone();
+                let external: std::sync::Arc<dyn composition_node_api::ExternalSource> = if let Some(session) = &self.effect_session {
+                    if let Ok(context) = session.context_node(inspected.context_fields(), self.timeline_channel.frame(), self.timeline_channel.time()) { inspected.set_context_override(context); }
+                    if let Some(reader) = inspected.nodes().iter().find(|candidate| candidate.name == composecraft_runtime::INPUT_NAME).map(|candidate| candidate.id) {
+                        let raster = session.float_raster().map(|(width, height, _, pixels)| (*width, *height, pixels.clone()));
+                        std::sync::Arc::new(transient_diagnostics::HostFileSource::new(std::sync::Arc::new(inspected.clone()), reader, raster))
+                    } else { transient_diagnostics::file_source(std::sync::Arc::new(inspected.clone())) }
+                } else { transient_diagnostics::file_source(std::sync::Arc::new(inspected.clone())) };
+                let result = transient_diagnostics::inspect_channels(inspected, settings, (source, node.input_outputs.first().copied().unwrap_or(0)), self.timeline_channel.frame(), external);
+                ui.ctx().data_mut(|data| data.insert_temp(key, result.clone()));
+                cached = Some(result);
+            }
+            if let Some(Ok(actual)) = cached {
+                channels = actual.into_iter().filter_map(|(name, kind)| {
+                    let family = match kind.as_str() { "Raster" => "raster", "Curve" | "Curves" | "NativeCurves" => "curve", "Point" | "Point/RGBA" => "point", _ => return None };
+                    Some((name, family))
+                }).collect();
+            }
+            let has_native = channels.contains_key("native.curves");
+            for (name, family) in channels {
+                if !matches!(family, "raster" | "curve" | "point") || matches!(name.as_str(), "raster info" | "size") { continue; }
+                let mut enabled = !targets.excluded.contains(&name);
+                if ui.checkbox(&mut enabled, format!("{name}  [{family}]")).changed() {
+                    if enabled { targets.excluded.retain(|item| item != &name); }
+                    else { targets.excluded.push(name.clone()); }
+                    changed = true;
+                }
+            }
+            if has_native { for name in self.incoming_native_curve_names(node.inputs.first().copied().flatten()) {
+                let mut enabled = !targets.excluded.contains(&name);
+                if ui.checkbox(&mut enabled, format!("{name}  [native curve]")).changed() {
+                    if enabled { targets.excluded.retain(|entry| entry != &name); }
+                    else { targets.excluded.push(name.clone()); }
+                    changed = true;
+                }
+            } }
+            ui.horizontal(|ui| {
+                ui.label("Exclude by name");
+                let mut names = targets.excluded.join(", ");
+                if ui.text_edit_singleline(&mut names).changed() {
+                    targets.excluded = names.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).collect();
+                    changed = true;
+                }
+            });
+        });
         changed
     }
 
@@ -3502,7 +3595,28 @@ impl ComposeCraftApp {
                 });
 
             }
-            NodeOp::Pan { zoom_origin, zoom, move_by, .. } => {
+            NodeOp::Transform { basis, rotate_pivot, scale_pivot, targets } => {
+                let size = node.inputs.first().copied().flatten().and_then(|source| self.pan_input_dimensions(source)).or_else(|| self.controller.lock().ok().map(|controller| [controller.settings().width, controller.settings().height])).unwrap_or([1920, 1080]);
+                let width = size[0].max(1) as f32; let height = size[1].max(1) as f32;
+                for (index, label) in ["Point 0", "Point X1", "Point Y2"].iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(*label);
+                        let mut x = basis[index][0] * width; let mut y = basis[index][1] * height;
+                        if Self::number_field(ui, (node.id, "transform", index, "x"), &mut x) { basis[index][0] = x / width; changed = true; }
+                        if Self::number_field(ui, (node.id, "transform", index, "y"), &mut y) { basis[index][1] = y / height; changed = true; }
+                    });
+                }
+                for (name, label, pivot) in [("rotate", "Rotate pivot", rotate_pivot), ("scale", "Scale pivot", scale_pivot)] {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        let mut x = pivot[0]*width; let mut y = pivot[1]*height;
+                        if Self::number_field(ui, (node.id, "transform", name, "x"), &mut x) { pivot[0] = x / width; changed = true; }
+                        if Self::number_field(ui, (node.id, "transform", name, "y"), &mut y) { pivot[1] = y / height; changed = true; }
+                    });
+                }
+                changed |= self.spatial_targets_editor(ui, &graph, &node, targets);
+            }
+            NodeOp::Pan { zoom_origin, zoom, move_by, targets, .. } => {
                 ui.horizontal(|ui| {
                     ui.label("Zoom Origin");
                     changed |= Self::number_field(ui, (node.id, "zoom-origin-x"), &mut zoom_origin[0]);
@@ -3517,6 +3631,7 @@ impl ComposeCraftApp {
                     ui.label("Zoom");
                     changed |= ui.add(egui::Slider::new(zoom, -10.0..=10.0)).changed();
                 });
+                changed |= self.spatial_targets_editor(ui, &graph, &node, targets);
             }
             NodeOp::Exposure { stops } => {
                 ui.horizontal(|ui| { ui.label("Exposure"); changed |= ui.add(egui::Slider::new(stops, -10.0..=10.0)).changed(); });
@@ -3830,11 +3945,27 @@ impl ComposeCraftApp {
                     if Self::number_field(ui, (node.id, "particle-substeps"), substeps) { *substeps = (*substeps).clamp(1, 128); changed = true; }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Additional acceleration X/Y");
+                    ui.label("Force X/Y");
                     changed |= Self::number_field(ui, (node.id, "particle-force-x"), &mut acceleration[0]);
                     changed |= Self::number_field(ui, (node.id, "particle-force-y"), &mut acceleration[1]);
                 });
 
+            }
+            NodeOp::ParticleModify { activate, attribute, channel, scale, operation } => {
+                changed |= ui.checkbox(activate, "Activate").changed();
+                ui.horizontal(|ui| {
+                    ui.label("Attribute");
+                    changed |= Self::enum_dropdown(ui, (node.id, "particle-modify-attribute"), attribute, &[("Position", ParticleAttribute::Position), ("Velocity", ParticleAttribute::Velocity), ("Acceleration", ParticleAttribute::Acceleration), ("Color", ParticleAttribute::Color), ("Mass", ParticleAttribute::Mass), ("Size", ParticleAttribute::Size), ("Lifetime", ParticleAttribute::Lifetime)]);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Sample channel");
+                    changed |= Self::enum_dropdown(ui, (node.id, "particle-modify-channel"), channel, &[("RGBA", ParticleSampleChannel::Rgba), ("Red", ParticleSampleChannel::Red), ("Green", ParticleSampleChannel::Green), ("Blue", ParticleSampleChannel::Blue), ("Alpha", ParticleSampleChannel::Alpha), ("Luminance", ParticleSampleChannel::Luminance)]);
+                });
+                changed |= Self::scalar_parameter_row(ui, node.id, "Scale", scale, -1000000.0, 1000000.0, false);
+                ui.horizontal(|ui| {
+                    ui.label("Operation");
+                    changed |= Self::enum_dropdown(ui, (node.id, "particle-modify-operation"), operation, &[("Add", ParticleModifyOperation::Add), ("Subtract", ParticleModifyOperation::Subtract), ("Multiply", ParticleModifyOperation::Multiply), ("Divide", ParticleModifyOperation::Divide), ("Replace", ParticleModifyOperation::Replace)]);
+                });
             }
             NodeOp::ParticleRender { mode, size_scale, velocity_scale, circle_falloff, streak_falloff, streak_center, operation, apply_to_input, fallback_width, fallback_height, .. } => {
 
@@ -4215,6 +4346,9 @@ impl ComposeCraftApp {
 
     fn onscreen_parameter_value(op: &NodeOp, parameter: &str) -> Option<Value> {
         if let NodeOp::Ofx { parameters, .. } = op { return parameters.get(parameter).cloned(); }
+        if let NodeOp::Transform { basis, .. } = op {
+            if let Some(index) = parameter.strip_prefix("point_").and_then(|value| value.parse::<usize>().ok()) { return basis.get(index).map(|point| json!(point)); }
+        }
         if let NodeOp::FourPoints { corners, .. } = op {
             if let Some(index) = parameter.strip_prefix("corner_").and_then(|value| value.parse::<usize>().ok()) {
                 return corners.get(index).map(|point| json!(point));
@@ -4248,6 +4382,11 @@ impl ComposeCraftApp {
         if matches!(node.op, NodeOp::Ofx { .. }) {
             let Some(parameters) = fields.get_mut("parameters").and_then(Value::as_object_mut) else { return; };
             parameters.insert(parameter.to_owned(), value.clone());
+        } else if matches!(node.op, NodeOp::Transform { .. }) && parameter.starts_with("point_") {
+            let Some(index) = parameter.strip_prefix("point_").and_then(|value| value.parse::<usize>().ok()) else { return; };
+            let Some(points) = fields.get_mut("basis").and_then(Value::as_array_mut) else { return; };
+            let Some(point) = points.get_mut(index) else { return; };
+            *point = value.clone();
         } else if matches!(node.op, NodeOp::FourPoints { .. }) && parameter.starts_with("corner_") {
             let Some(index) = parameter.strip_prefix("corner_").and_then(|value| value.parse::<usize>().ok()) else { return; };
             let Some(corners) = fields.get_mut("corners").and_then(Value::as_array_mut) else { return; };
@@ -4683,7 +4822,13 @@ impl ComposeCraftApp {
             _ => None,
         };
         let primary_down = ui.ctx().input(|input| input.pointer.primary_down());
-        if !primary_down { self.onscreen_drag = None; self.crop_corner_drag = None; }
+        if !primary_down { self.onscreen_drag = None; self.crop_corner_drag = None; self.transform_drag_start = None; }
+        let transform_dimensions = if matches!(&current, NodeOp::Transform { .. }) {
+            node.inputs.first().and_then(|input| *input).and_then(|source| self.pan_input_dimensions(source))
+                .or_else(|| self.controller.lock().ok().map(|controller| [controller.settings().width, controller.settings().height]))
+                .unwrap_or([1920, 1080])
+        } else { [0,0] };
+        let destination = if matches!(&current, NodeOp::Transform { .. }) { Rect::from_min_size(destination.min, Vec2::new(transform_dimensions[0] as f32, transform_dimensions[1] as f32) * scale) } else { destination };
         let crop_dimensions = if matches!(&current, NodeOp::Crop { .. }) {
             node.inputs.first().and_then(|input| *input).and_then(|input| self.pan_input_dimensions(input))
                 .or_else(|| (self.effect_session.is_some() && !self.remote_source_size.contains(&0)).then_some(self.remote_source_size))
@@ -4708,6 +4853,11 @@ impl ComposeCraftApp {
             }
             NodeOp::Symmetry { center, axis, .. } => { ui.painter().line_segment([normalized_screen(*center), normalized_screen(*axis)], guide_stroke); }
             NodeOp::Line { first, second, .. } => { ui.painter().line_segment([pixel_screen(*first), pixel_screen(*second)], guide_stroke); }
+            NodeOp::Transform { basis, .. } => {
+                let positions = basis.map(normalized_screen);
+                let fourth = Pos2::new(positions[1].x + positions[2].x - positions[0].x, positions[1].y + positions[2].y - positions[0].y);
+                for pair in [[positions[0],positions[1]],[positions[1],fourth],[fourth,positions[2]],[positions[2],positions[0]]] { ui.painter().line_segment(pair,guide_stroke); }
+            }
             _ => {},
         }
         for control in controls {
@@ -4729,15 +4879,19 @@ impl ComposeCraftApp {
                             [x as f32, y as f32]
                         }
                     };
-                    let normalized = matches!(&current, NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. });
+                    let normalized = matches!(&current, NodeOp::FourPoints { .. } | NodeOp::Symmetry { .. } | NodeOp::Transform { .. });
                     let point = if matches!(&current, NodeOp::Pan { .. }) && control.parameter == "move" {
                         let Some(anchor) = pan_move_anchor else { continue; };
                         Self::pan_move_screen_point(destination, scale, anchor, coordinates)
                     } else {
                         Self::spatial_control_screen_point(destination, scale, coordinates, normalized)
                     };
+                    let pivot_offset = if matches!(&current, NodeOp::Transform { .. }) { match control.parameter.as_str() { "rotate_pivot" => Vec2::new(-14.0, 0.0), "scale_pivot" => Vec2::new(14.0, 0.0), _ => Vec2::ZERO } } else { Vec2::ZERO };
+                    let anchor = point;
+                    let point = point + pivot_offset;
                     if !image_viewport.expand(18.0).contains(point) { continue; }
-                    let color = if matches!(&current, NodeOp::Pan { .. }) && control.parameter == "move" { Color32::from_rgb(96, 223, 255) } else { Color32::from_rgb(255, 215, 80) };
+                    let color = if control.parameter == "rotate_pivot" { Color32::from_rgb(96, 223, 255) } else if control.parameter == "scale_pivot" { Color32::from_rgb(125, 237, 150) } else if matches!(&current, NodeOp::Pan { .. }) && control.parameter == "move" { Color32::from_rgb(96, 223, 255) } else { Color32::from_rgb(255, 215, 80) };
+                    if pivot_offset != Vec2::ZERO { ui.painter().line_segment([anchor, point], Stroke::new(1.0, color)); }
                     if let Some(gizmo) = control.gizmo.filter(|gizmo| gizmo.layer == OnscreenGizmoLayer::Below) {
                         Self::paint_onscreen_gizmo(ui.painter(), point, color, gizmo);
                     }
@@ -4747,9 +4901,15 @@ impl ComposeCraftApp {
                     }
                     if !matches!(&current, NodeOp::Crop { .. }) {
                         ui.painter().text(point + Vec2::new(-14.0, -13.0), egui::Align2::RIGHT_BOTTOM, &control.label, FontId::proportional(12.0), Color32::WHITE);
-                        ui.painter().text(point + Vec2::new(14.0, -13.0), egui::Align2::LEFT_BOTTOM, format!("{:.1}, {:.1}", coordinates[0], coordinates[1]), FontId::proportional(12.0), Color32::WHITE);
+                        let display = if matches!(&current, NodeOp::Transform { .. }) { [coordinates[0]*transform_dimensions[0] as f32, coordinates[1]*transform_dimensions[1] as f32] } else { coordinates };
+                        ui.painter().text(point + Vec2::new(14.0, -13.0), egui::Align2::LEFT_BOTTOM, format!("{:.1}, {:.1}", display[0], display[1]), FontId::proportional(12.0), Color32::WHITE);
                     }
                     if response.drag_started() {
+                        if matches!(&current, NodeOp::Transform { .. }) && control.parameter.starts_with("point_") {
+                            let pointer = ui.ctx().pointer_hover_pos().unwrap_or(point);
+                            let offset = pointer - point;
+                            self.transform_drag_start = Some((node_id, control.parameter.clone(), current.clone(), [offset.x, offset.y]));
+                        }
                         if crop_bounds.is_some() {
                             self.crop_corner_drag = Some(CropCornerDrag { node: node_id, parameter: control.parameter.clone() });
                         } else {
@@ -4775,12 +4935,34 @@ impl ComposeCraftApp {
                                 let Some(anchor) = pan_move_anchor else { continue; };
                                 Self::pan_move_from_screen(destination, scale, anchor, pointer)
                             } else {
-                                Self::spatial_control_image_point(destination, scale, pointer, normalized)
+                                let offset = self.transform_drag_start.as_ref().filter(|(id, parameter, _, _)| *id == node_id && parameter == &control.parameter).map(|(_, _, _, offset)| Vec2::new(offset[0], offset[1])).unwrap_or(Vec2::ZERO);
+                                Self::spatial_control_image_point(destination, scale, pointer - pivot_offset - offset, normalized)
                             };
                             let limit = if normalized { 64.0 } else { 32768.0 };
                             let precision = if normalized { 1_000_000.0 } else { 100.0 };
                             let values = [((coordinates.x * precision).round() / precision).clamp(-limit, limit), ((coordinates.y * precision).round() / precision).clamp(-limit, limit)];
-                            self.apply_onscreen_change(node_id, &control.parameter, json!(values), true);
+                            if let NodeOp::Transform { .. } = &current {
+                                if let Some(index) = control.parameter.strip_prefix("point_").and_then(|value| value.parse::<usize>().ok()) {
+                                    let modifiers = ui.ctx().input(|input| input.modifiers);
+                                    let mode = if modifiers.alt { composition_core::TransformDragMode::Skew }
+                                        else if modifiers.ctrl && index == 0 { composition_core::TransformDragMode::Rotate }
+                                        else if modifiers.ctrl { composition_core::TransformDragMode::ScaleAxis }
+                                        else if modifiers.shift && index != 0 { composition_core::TransformDragMode::ScaleUniform }
+                                        else { composition_core::TransformDragMode::Move };
+                                    if let Some(mut op) = self.transform_drag_start.as_ref().filter(|(id, parameter, _, _)| *id == node_id && parameter == &control.parameter).map(|(_, _, op, _)| op.clone()).or_else(|| self.snapshot().node(node_id).map(|node| node.op.clone())) {
+                                        if let NodeOp::Transform { basis, rotate_pivot, scale_pivot, .. } = &mut op {
+                                            let w=transform_dimensions[0].max(1) as f32; let h=transform_dimensions[1].max(1) as f32;
+                                            let mut pixel_basis=basis.map(|point| [point[0]*w,point[1]*h]);
+                                            let mut rp=[rotate_pivot[0]*w,rotate_pivot[1]*h];
+                                            let mut sp=[scale_pivot[0]*w,scale_pivot[1]*h];
+                                            composition_core::transform_drag(&mut pixel_basis, &mut rp, &mut sp, index, [values[0]*w,values[1]*h], mode);
+                                            *basis=pixel_basis.map(|point| [point[0]/w,point[1]/h]);
+                                            *rotate_pivot=[rp[0]/w,rp[1]/h]; *scale_pivot=[sp[0]/w,sp[1]/h];
+                                            if self.command("graph.set_op", json!({"id":node_id,"op":op})).is_some() { self.dirty=true; }
+                                        }
+                                    }
+                                } else { self.apply_onscreen_change(node_id, &control.parameter, json!(values), true); }
+                            } else { self.apply_onscreen_change(node_id, &control.parameter, json!(values), true); }
                         }
                     }
                 }
@@ -4936,6 +5118,19 @@ impl ComposeCraftApp {
         }
     }
 
+    fn set_viewer_divisor(&mut self, ctx: &egui::Context, divisor: u32) {
+        if !matches!(divisor, 1 | 2 | 4) || self.viewer_divisor == divisor { return; }
+        self.viewer_divisor = divisor;
+        self.save_preference("viewer_divisor", json!(divisor));
+        self.cancel_viewer_render();
+        self.viewer_aborted = None;
+        self.viewer_failure_gate.clear();
+        if let Some(session) = &mut self.effect_session { session.invalidate_raster_preview(); }
+        if let Some(session) = &mut self.composition { session.invalidate_preview(); }
+        self.dirty = true;
+        ctx.request_repaint();
+    }
+
     fn viewer(&mut self, ui: &mut egui::Ui) {
         if let Some(node) = self.viewer_node { self.bind_node_timeline(node); }
         ui.horizontal(|ui| {
@@ -4999,8 +5194,19 @@ impl ComposeCraftApp {
                     }
                 }
             });
+            ui.menu_button(match self.viewer_divisor { 2 => "1/2", 4 => "1/4", _ => "Full" }, |ui| {
+                for (label, divisor) in [("Full    Ctrl+1", 1), ("1/2    Ctrl+2", 2), ("1/4    Ctrl+3", 4)] {
+                    if ui.selectable_label(self.viewer_divisor == divisor, label).clicked() {
+                        self.set_viewer_divisor(ui.ctx(), divisor);
+                        ui.close();
+                    }
+                }
+            });
             if self.viewer_dimensions != [0, 0] {
-                ui.weak(format!("{} × {}", self.viewer_dimensions[0], self.viewer_dimensions[1]));
+                let [w, h] = self.viewer_dimensions;
+                if self.viewer_divisor == 1 { ui.weak(format!("{w} × {h}")); }
+                else if let Some(texture) = &self.preview { let [pw, ph] = texture.size(); ui.weak(format!("{w} × {h}  ({pw} × {ph})")); }
+                else { ui.weak(format!("{w} × {h}")); }
             }
             if ui.small_button("Refresh").clicked() {
                 if let Some(session) = &self.effect_session {
@@ -5038,6 +5244,13 @@ impl ComposeCraftApp {
             self.play_direction = 1;
             self.last_playback_step = Instant::now();
             ui.ctx().request_repaint();
+        }
+        if Self::canvas_owns_pointer(ui, viewport) && !ui.ctx().egui_wants_keyboard_input() {
+            let divisor = ui.ctx().input(|input| {
+                if !input.modifiers.ctrl || input.modifiers.shift || input.modifiers.alt { return None; }
+                [(egui::Key::Num1, 1), (egui::Key::Num2, 2), (egui::Key::Num3, 4)].into_iter().find_map(|(key, divisor)| input.key_pressed(key).then_some(divisor))
+            });
+            if let Some(divisor) = divisor { self.set_viewer_divisor(ui.ctx(), divisor); }
         }
         if response.hovered() && !ui.ctx().egui_wants_keyboard_input() {
             let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9, egui::Key::Num0];
@@ -5330,6 +5543,7 @@ impl ComposeCraftApp {
             NodeOp::Point { .. } => "Point",
             NodeOp::ParticleEmit { .. } => "Particle Emit",
             NodeOp::ParticleSimulate { .. } => "Particle Simulate",
+            NodeOp::ParticleModify { .. } => "Particle Modify",
             NodeOp::ParticleRender { .. } => "Particle Render",
             NodeOp::Push { .. } => "Push",
             NodeOp::Pull { .. } => "Pull",
@@ -5338,6 +5552,7 @@ impl ComposeCraftApp {
             NodeOp::AnimCurve { .. } => "AnimCurve",
             NodeOp::Invert => "Invert",
             NodeOp::Pan { .. } => "Pan",
+            NodeOp::Transform { .. } => "Transform",
             NodeOp::Crop { .. } => "Crop",
             NodeOp::Shape { .. } => "Shape",
             NodeOp::Ramp { .. } => "Gradient",
@@ -5573,6 +5788,7 @@ impl ComposeCraftApp {
             "point" => serde_json::to_value(NodeOp::point_default()).expect("Point defaults"),
             "particle_emit" => serde_json::to_value(NodeOp::particle_emit_default()).expect("Particle emitter defaults"),
             "particle_simulate" => serde_json::to_value(NodeOp::particle_simulate_default()).expect("Particle simulation defaults"),
+            "particle_modify" => serde_json::to_value(NodeOp::particle_modify_default()).expect("Particle modification defaults"),
             "particle_render" => serde_json::to_value(NodeOp::particle_render_default()).expect("Particle render defaults"),
             "push" => serde_json::to_value(NodeOp::push_default()).expect("Push defaults"),
             "pull" => serde_json::to_value(NodeOp::pull_default()).expect("Pull defaults"),
@@ -5598,6 +5814,7 @@ impl ComposeCraftApp {
             "anim_curve" => json!({"kind":"anim_curve","time":0.0,"splines":[composition_core::AnimSpline::default()]}),
             "invert" => json!({"kind":"invert"}),
             "pan" => serde_json::to_value(NodeOp::pan_default()).expect("pan defaults"),
+            "transform" => serde_json::to_value(NodeOp::transform_default()).expect("transform defaults"),
             "crop" => serde_json::to_value(NodeOp::crop_default()).expect("crop defaults"),
             "shape" => serde_json::to_value(NodeOp::shape_default()).expect("shape defaults"),
             "ramp" => serde_json::to_value(NodeOp::ramp_default()).expect("ramp defaults"),
@@ -5617,7 +5834,7 @@ impl ComposeCraftApp {
             }
             _ => return None,
         };
-        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "curve_select" => "CurveSelect", "push" => "Push", "pull" => "Pull", "data_filter" => "DataFilter", "data_merge" => "DataMerge", "point" => "Point", "particle_emit" => "Particle Emit", "particle_simulate" => "Particle Simulate", "particle_render" => "Particle Render", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "pattern" => "Pattern", "vector_field" => "Vector Field", "displace" => "Displace", "fit" => "Fit", "merge" => "Merge", "channel_math" => "ChannelMath", "raster_mix" => "RasterMix", "channel_shuffle" => "ChannelShuffle", "alpha_mult" => "AlphaMult", "flip" => "Flip", "four_points" => "4Points", "symmetry" => "Symmetry", "line" => "Line", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "crop" => "Crop", "shape" => "Shape", "ramp" => "Gradient", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
+        let label = match kind { "color_correct" => "ColorCorrect", "read" => "Read", "external_source" => "ExternalSource", "curve_select" => "CurveSelect", "push" => "Push", "pull" => "Pull", "data_filter" => "DataFilter", "data_merge" => "DataMerge", "point" => "Point", "particle_emit" => "Particle Emit", "particle_simulate" => "Particle Simulate", "particle_modify" => "Particle Modify", "particle_render" => "Particle Render", "write" => "Write", "background" => "Background", "checkerboard" => "Checkerboard", "pattern" => "Pattern", "vector_field" => "Vector Field", "displace" => "Displace", "fit" => "Fit", "merge" => "Merge", "channel_math" => "ChannelMath", "raster_mix" => "RasterMix", "channel_shuffle" => "ChannelShuffle", "alpha_mult" => "AlphaMult", "flip" => "Flip", "four_points" => "4Points", "symmetry" => "Symmetry", "line" => "Line", "grade" => "Grade", "exposure" => "Exposure", "anim_curve" => "AnimCurve", "invert" => "Invert", "pan" => "Pan", "transform" => "Transform", "crop" => "Crop", "shape" => "Shape", "ramp" => "Gradient", "poly_curve" => "PolyCurve", "curve_region" => "Region", "sdf_meta" => "SDF Meta", "viewer" => "Viewer", "output" => "Output", "container" => "Container", "container_input" => "Input", "container_output" => "Output", _ => "Node" };
         Some((label, op))
     }
 
@@ -7182,7 +7399,7 @@ impl eframe::App for ComposeCraftApp {
             }
             if let Some(preview) = preview {
                 self.viewer_dimensions = preview.canvas;
-                let image = egui::ColorImage::from_rgba_unmultiplied([preview.width, preview.height], &preview.rgba);
+                let image = Self::viewer_rgba_image(preview.width as u32, preview.height as u32, &preview.rgba, self.viewer_divisor);
                 self.preview = Some(ctx.load_texture("composition-preview", image, egui::TextureOptions::LINEAR));
             }
             if event.raised { ctx.send_viewport_cmd(egui::ViewportCommand::Focus); }
@@ -8060,10 +8277,10 @@ mod display_color_tests {
     #[test]
     fn viewer_encodes_linear_rgb_with_exact_srgb_transfer() {
         let frame = composition_core::Frame { width: 1, height: 1, pixels: vec![composition_core::Pixel::from_straight([0.18, 0.0031308, 0.5, 1.0])] };
-        let image = ComposeCraftApp::rendered_frame_image(&frame, "RGB");
+        let image = ComposeCraftApp::rendered_frame_image(&frame, "RGB", 1);
         assert_eq!(image.pixels[0], Color32::from_rgb(118, 10, 188));
         let alpha_frame = composition_core::Frame { width: 1, height: 1, pixels: vec![composition_core::Pixel::from_straight([0.18, 0.0031308, 0.5, 0.5])] };
-        let image = ComposeCraftApp::rendered_frame_image(&alpha_frame, "A");
+        let image = ComposeCraftApp::rendered_frame_image(&alpha_frame, "A", 1);
         assert_eq!(image.pixels[0], Color32::from_rgb(128, 128, 128));
     }
 }
@@ -8292,5 +8509,21 @@ mod viewer_stability_regressions_r139 {
         ComposeCraftApp::record_visible_node_diagnostics(&mut cached, &mut visible_frame, playhead_frame, next);
         assert_eq!(visible_frame, Some(playhead_frame));
         assert_eq!(ComposeCraftApp::displayed_node_diagnostics(&cached, visible_frame).unwrap().get(&7).unwrap().executions, 1);
+    }
+}
+
+#[cfg(test)]
+mod viewer_degradation_tests {
+    use super::*;
+    #[test] fn preview_resolution_does_not_change_source_coordinates() {
+        assert_eq!(ComposeCraftApp::viewer_preview_size(1920,1080,1), [1920,1080]);
+        assert_eq!(ComposeCraftApp::viewer_preview_size(1920,1080,2), [960,540]);
+        assert_eq!(ComposeCraftApp::viewer_preview_size(1920,1080,4), [480,270]);
+        assert_eq!(ComposeCraftApp::viewer_preview_size(5,3,4), [2,1]);
+        let frame = composition_core::Frame { width: 5, height: 3, pixels: vec![composition_core::Pixel { rgba: [0.0; 4] }; 15] };
+        let result = ComposeCraftApp::viewer_image(Arc::new(frame),[8,9,13,12],"RGB",4);
+        assert_eq!(result.dimensions,[5,3]);
+        assert_eq!(result.area,[8,9,13,12]);
+        assert_eq!(result.image.unwrap().size,[2,1]);
     }
 }
